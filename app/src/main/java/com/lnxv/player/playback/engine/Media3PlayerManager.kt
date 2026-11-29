@@ -158,12 +158,18 @@ class Media3PlayerManager(private val context: Context) : PlayerController, Play
                             context,
                             // YouTube's CDN rejects the stock ExoPlayer UA with an HTML error page, which surfaced as
                             // "Unsupported or corrupted stream". A browser UA is required for googlevideo URLs.
-                            androidx.media3.datasource.DefaultHttpDataSource.Factory()
-                                .setUserAgent(
-                                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                                        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                            // GooglevideoRangeDataSourceFactory also fixes the mandatory-bounded-Range behaviour of
+                            // YouTube stream URLs, without which every request fails with HTTP 403.
+                            HttpFailureLoggerFactory(
+                                GooglevideoRangeDataSourceFactory(
+                                    androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                                        .setUserAgent(
+                                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                                                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                                        )
+                                        .setAllowCrossProtocolRedirects(true)
                                 )
-                                .setAllowCrossProtocolRedirects(true)
+                            )
                         ).createDataSource(),
                         com.lnxv.player.core.smb.SmbBackends.instance?.newDataSource()
                     )
@@ -176,6 +182,22 @@ class Media3PlayerManager(private val context: Context) : PlayerController, Play
             )
         ),
         SeekFixExtractorsFactory(context)
+    ).setLoadErrorHandlingPolicy(
+        // A 403 from a CDN is final (expired/blocked URL, YouTube's preview cap): retrying it only stalls the
+        // player for ~20 s before the same error. Everything else keeps the stock retry policy.
+        object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
+            override fun getRetryDelayMsFor(
+                loadErrorInfo: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
+            ): Long {
+                val error = loadErrorInfo.exception
+                if (error is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException &&
+                    error.responseCode == 403
+                ) {
+                    return C.TIME_UNSET
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
+        }
     )
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
@@ -231,6 +253,12 @@ class Media3PlayerManager(private val context: Context) : PlayerController, Play
     /** Human-readable error for the current media; null while OK. Collected by the player route. */
     val playbackError: StateFlow<String?> = _playbackError.asStateFlow()
     fun clearPlaybackError() { _playbackError.value = null }
+
+    private val _youtubeStreamBlocked = MutableStateFlow(false)
+    override val youtubeStreamBlocked: StateFlow<Boolean> = _youtubeStreamBlocked.asStateFlow()
+    override fun clearYouTubeStreamBlocked() { _youtubeStreamBlocked.value = false }
+    /** Set per source: YouTube stream URLs answer 403 when their preview cap is hit. */
+    @Volatile private var currentSourceIsYouTube = false
 
     private val audioEffects = AudioEffectsController()
     private val _eqPreset = MutableStateFlow(com.lnxv.player.core.model.EqPreset.FLAT)
@@ -334,6 +362,14 @@ class Media3PlayerManager(private val context: Context) : PlayerController, Play
 
     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
         if (handleDecoderFailure(error)) return
+        // A 403 part-way through a YouTube stream is YouTube's preview cap, not a broken link. Hand
+        // the route over to the web player instead of showing a dead-end "server rejected" toast.
+        if (currentSourceIsYouTube &&
+            error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+        ) {
+            _youtubeStreamBlocked.value = true
+            return
+        }
         _playbackError.value = when (error.errorCode) {
             androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
@@ -473,6 +509,9 @@ class Media3PlayerManager(private val context: Context) : PlayerController, Play
     ) {
         externalSubtitleSource = null
         _playbackError.value = null
+        _youtubeStreamBlocked.value = false
+        currentSourceIsYouTube = isGooglevideoUri(uri) || (audioUri != null && isGooglevideoUri(audioUri))
+        qualityOverrides = null
         fallbackPolicy.reset()
         diagnostics.resetPlaybackCounters()
         pendingRemembered = null
@@ -805,6 +844,15 @@ class Media3PlayerManager(private val context: Context) : PlayerController, Play
     }
 
     // --- Video Quality Selection ---
+    /** Menu contents for sources with a single track (YouTube); null means "derive from the tracks". */
+    @Volatile private var qualityOverrides: List<com.lnxv.player.core.model.VideoQualityInfo>? = null
+
+    override fun setVideoQualityOverrides(list: List<com.lnxv.player.core.model.VideoQualityInfo>) {
+        qualityOverrides = list.takeIf { it.isNotEmpty() }
+        if (qualityOverrides == null) updateTrackLists(exoPlayer.currentTracks)
+        else _videoQualities.value = qualityOverrides!!
+    }
+
     override fun selectVideoQuality(quality: com.lnxv.player.core.model.VideoQualityInfo) {
         if (quality.isAuto) {
             trackSelector.setParameters(
@@ -1008,7 +1056,7 @@ class Media3PlayerManager(private val context: Context) : PlayerController, Play
             }
         }
 
-        _videoQualities.value = if (videoList.size > 1) videoList else emptyList()
+        _videoQualities.value = if (qualityOverrides != null) qualityOverrides!! else if (videoList.size > 1) videoList else emptyList()
         _audioTracks.value = audioList
         _subtitleTracks.value = subtitleList
     }
@@ -1135,6 +1183,11 @@ class Media3PlayerManager(private val context: Context) : PlayerController, Play
             softwareFallbackUsed = fallbackPolicy.softwareFallbackUsed,
             bufferedAheadMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
         )
+    }
+
+    private fun isGooglevideoUri(uri: Uri): Boolean {
+        val host = uri.host ?: return false
+        return host == "googlevideo.com" || host.endsWith(".googlevideo.com")
     }
 
     private companion object {

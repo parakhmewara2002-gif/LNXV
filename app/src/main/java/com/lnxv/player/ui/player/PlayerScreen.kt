@@ -163,6 +163,9 @@ fun PlayerScreen(
     var isMoreMenuOpen by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
     var showMultiScreen by remember { mutableStateOf(false) }
+    // YouTube's web player is shown through a WebChromeClient fullscreen host (its own fullscreen API).
+    var webFullscreenActive by remember { mutableStateOf(false) }
+    var webExitFullscreen by remember { mutableStateOf<(() -> Unit)?>(null) }
     var orientationMode by remember { mutableIntStateOf(0) }
     var videoRotation by remember { mutableIntStateOf(0) }
     var videoFlip by remember { mutableStateOf(false) }
@@ -210,10 +213,15 @@ fun PlayerScreen(
         }
     }
 
-    // Closing the player (UI back button OR system back) saves progress and STOPS playback
+    // Closing the player (UI back button OR system back) saves progress and STOPS playback.
+    // While YouTube's web player is fullscreen, back only leaves fullscreen (like the YouTube app).
     BackHandler {
-        viewModel.closePlayer()
-        onBackClick()
+        if (webFullscreenActive) {
+            webExitFullscreen?.invoke()
+        } else {
+            viewModel.closePlayer()
+            onBackClick()
+        }
     }
 
     // Panic Mode / Flip-to-Hide: turning phone face down pauses, mutes, closes player instantly
@@ -305,6 +313,12 @@ fun PlayerScreen(
 
     val keyFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { runCatching { keyFocus.requestFocus() } }
+    // True while the route hosts YouTube's own web player: native gestures/controls must stay out of the way.
+    val inYouTubeWeb = uiState.youtubeWebVideoId != null || uiState.currentVideo?.let { v ->
+        v.mimeType == "video/youtube" ||
+            com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(v.path) ||
+            com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(v.uri.toString())
+    } == true
     Box(
         modifier = Modifier
             // No sharedBounds on the full-screen player: the video surface is a SurfaceView, and Compose cannot clip
@@ -330,9 +344,12 @@ fun PlayerScreen(
         // Player Surface View
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             val curVideo = uiState.currentVideo
-            val isYouTubeWeb = curVideo?.mimeType == "video/youtube" || (curVideo?.path != null && com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(curVideo.path)) || (curVideo?.uri != null && com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(curVideo.uri.toString()))
+            val isYouTubeWeb = uiState.youtubeWebVideoId != null || curVideo?.mimeType == "video/youtube" || (curVideo?.path != null && com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(curVideo.path)) || (curVideo?.uri != null && com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(curVideo.uri.toString()))
             if (isYouTubeWeb && curVideo != null) {
-                val yId = com.lnxv.player.core.youtube.YouTubeClient.extractVideoId(curVideo.path.ifEmpty { curVideo.uri.toString() }) ?: ""
+                val yId = uiState.youtubeWebVideoId
+                    ?: com.lnxv.player.core.youtube.YouTubeClient.extractVideoId(curVideo.path.ifEmpty { curVideo.uri.toString() }) ?: ""
+                // Hosts the page's fullscreen view (YouTube's own fullscreen API goes through WebChromeClient).
+                val fullscreenHost = remember { FrameLayout(context) }
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -346,18 +363,77 @@ fun PlayerScreen(
                             settings.databaseEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
                             settings.userAgentString = "Mozilla/5.0 (Linux; Android 11; TECNO CG7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-                            webChromeClient = android.webkit.WebChromeClient()
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                            webChromeClient = object : android.webkit.WebChromeClient() {
+                                override fun onShowCustomView(view: android.view.View, callback: CustomViewCallback) {
+                                    webFullscreenActive = true
+                                    webExitFullscreen = { callback.onCustomViewHidden() }
+                                    (view.parent as? ViewGroup)?.removeView(view)
+                                    fullscreenHost.removeAllViews()
+                                    fullscreenHost.addView(
+                                        view,
+                                        FrameLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                    )
+                                    fullscreenHost.visibility = android.view.View.VISIBLE
+                                }
+
+                                override fun onHideCustomView() {
+                                    webFullscreenActive = false
+                                    webExitFullscreen = null
+                                    fullscreenHost.removeAllViews()
+                                    fullscreenHost.visibility = android.view.View.GONE
+                                }
+                            }
                             webViewClient = object : android.webkit.WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?): Boolean {
                                     return false
+                                }
+
+                                override fun onPageFinished(view: android.webkit.WebView, url: String) {
+                                    // Mobile watch page: lift the mute autoplay lands with, and trim the page chrome
+                                    // (masthead, comments, related rail) so what is left reads as a player.
+                                    view.evaluateJavascript(
+                                        "(function(){" +
+                                            "var n=0;" +
+                                            "var t=setInterval(function(){" +
+                                            "var v=document.querySelector('video');" +
+                                            "if(v&&v.muted){v.muted=false;}" +
+                                            "var bad=['COMMENT','WATCH-NEXT','COMPACT-VIDEO','ITEM-SECTION'," +
+                                            "'MOBILE-TOPBAR','MERCH-SHELF','CHIP-CLOUD','ENGAGEMENT-PANEL'];" +
+                                            "document.querySelectorAll('*').forEach(function(e){" +
+                                            "var g=e.tagName;" +
+                                            "for(var i=0;i<bad.length;i++){" +
+                                            "if(g.indexOf(bad[i])>=0){e.style.setProperty('display','none','important');break;}" +
+                                            "}});" +
+                                            "document.documentElement.style.background='#000';" +
+                                            "document.body.style.background='#000';" +
+                                            "if(++n>60){clearInterval(t);}" +
+                                            "},400);" +
+                                            "window.scrollTo(0,0);" +
+                                            "}());",
+                                        null
+                                    )
                                 }
                             }
                             val cookieManager = android.webkit.CookieManager.getInstance()
                             cookieManager.setAcceptCookie(true)
                             cookieManager.setAcceptThirdPartyCookies(this, true)
-                            // Load direct mobile web watch page so NO restrictions apply, exactly like Chrome!
+                            // The mobile watch page is the only YouTube surface that plays on this network
+                            // (the /embed endpoint answers with error 152). Its own fullscreen button still works
+                            // through WebChromeClient above, which gives a clean full-screen player.
                             loadUrl("https://m.youtube.com/watch?v=$yId")
                         }
+                    }
+                )
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { fullscreenHost.apply { visibility = android.view.View.GONE } },
+                    update = { host ->
+                        host.visibility =
+                            if (webFullscreenActive) android.view.View.VISIBLE else android.view.View.GONE
                     }
                 )
             } else {
@@ -444,6 +520,64 @@ fun PlayerScreen(
             }
         }
 
+        if (inYouTubeWeb && !webFullscreenActive) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(96.dp)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)
+                        )
+                    )
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopStart)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                androidx.compose.material3.IconButton(
+                    onClick = {
+                        viewModel.closePlayer()
+                        onBackClick()
+                    },
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), androidx.compose.foundation.shape.CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowBack,
+                        contentDescription = "Close player",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        val id = uiState.youtubeWebVideoId
+                        if (id != null) runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    android.net.Uri.parse("https://www.youtube.com/watch?v=$id")
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.background(
+                        Color.Black.copy(alpha = 0.55f),
+                        androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+                    )
+                ) {
+                    Text("Open in YouTube", color = Color.White, fontSize = 13.sp)
+                }
+            }
+        }
+
         com.lnxv.player.multiscreen.MultiScreenHostHooks(
             player = playerManager.exoPlayer,
             onRestore = { playerViewRef?.let { v -> v.player = null; v.player = playerManager.exoPlayer } }
@@ -471,9 +605,9 @@ fun PlayerScreen(
             }
         }
 
-        // Gesture detector wrapper
+        // Gesture detector wrapper (never over the YouTube web player: it would eat the page's own taps)
         PlayerGestureDetector(
-            modifier = Modifier.fillMaxSize(),
+            modifier = if (inYouTubeWeb) Modifier.size(0.dp) else Modifier.fillMaxSize(),
             isLocked = playbackState.isScreenLocked,
             durationMs = playbackState.durationMs,
             currentPositionProvider = { viewModel.positionMs.value },
@@ -502,9 +636,9 @@ fun PlayerScreen(
             // Controls Overlay (hidden while a panel/menu is open, otherwise the dimmed controls show through it)
             val panelOpen = uiState.showSpeedDialog || uiState.showAspectRatioDialog || uiState.showQualityDialog || uiState.showAudioDialog ||
                 uiState.showSubtitleDialog || uiState.showPropertiesDialog || isMoreMenuOpen
-            val controlsShown = (uiState.isControlsVisible || playbackState.isScreenLocked) && !panelOpen
+            val controlsShown = (uiState.isControlsVisible || playbackState.isScreenLocked) && !panelOpen && !inYouTubeWeb
             // While the controls are up, buffering is shown as a ring on the play button itself (no second circle behind it).
-            BufferingIndicator(isBuffering = playbackState.isBuffering && !controlsShown)
+            BufferingIndicator(isBuffering = playbackState.isBuffering && !controlsShown && !inYouTubeWeb)
             AnimatedVisibility(
                 visible = controlsShown,
                 enter = fadeIn(tween(180)) + slideInVertically(

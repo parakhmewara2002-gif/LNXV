@@ -52,6 +52,8 @@ data class PlayerUiState(
     val showPropertiesDialog: Boolean = false,
     val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
     val resumePromptPositionMs: Long? = null,
+    /** Non-null when YouTube refused the direct stream: the player route hosts the web player for this id. */
+    val youtubeWebVideoId: String? = null,
     /** Vault video requested while the vault session is locked: the route pops back instead of playing. */
     val accessDenied: Boolean = false
 )
@@ -68,6 +70,8 @@ class PlayerViewModel(
     private var pendingSpeed = 1.0f
     private var pendingDecoder = DecoderMode.AUTO
     private var pendingTracks: com.lnxv.player.core.model.RememberedTracks? = null
+    /** Video id of the YouTube stream currently playing natively; null for non-YouTube sources. */
+    private var youTubeVideoId: String? = null
     private var closed = false
 
     val userPrefs: StateFlow<UserPreferences> = dataStore.userPreferencesFlow.stateIn(
@@ -218,6 +222,22 @@ class PlayerViewModel(
                 viewModelScope.launch { videoPrefs.setSubtitle(id, trackId, off) }
             }
         }
+        // YouTube caps direct googlevideo URLs on some networks (HTTP 403 part-way through). Instead of
+        // failing, switch the route to the in-app web player, which uses YouTube's own playback stack.
+        viewModelScope.launch {
+            playerManager.youtubeStreamBlocked.collect { blocked ->
+                if (!blocked) return@collect
+                val video = _uiState.value.currentVideo ?: return@collect
+                val id = youTubeVideoId
+                    ?: _uiState.value.youtubeWebVideoId
+                    ?: com.lnxv.player.core.youtube.YouTubeClient
+                        .extractVideoId(video.path.ifEmpty { video.uri.toString() })
+                playerManager.clearYouTubeStreamBlocked()
+                playerManager.pause()
+                android.util.Log.i("LNXVYT", "stream blocked: switching to embedded web player (id=$id)")
+                if (id != null) _uiState.value = _uiState.value.copy(youtubeWebVideoId = id)
+            }
+        }
         // Auto-play next: when the current item ends, advance the queue (repeat-one is handled by ExoPlayer itself).
         viewModelScope.launch {
             playerManager.playbackState.map { it.isEnded }.distinctUntilChanged().collect { ended ->
@@ -329,6 +349,8 @@ class PlayerViewModel(
     }
 
     private suspend fun startPlayback(video: VideoItem, positionMs: Long, speed: Float) {
+        _uiState.value = _uiState.value.copy(youtubeWebVideoId = null)
+        youTubeVideoId = video.youtubeId
         val isYouTubeWeb = video.mimeType == "video/youtube" ||
             com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(video.path) ||
             com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(video.uri.toString())
@@ -338,6 +360,7 @@ class PlayerViewModel(
             // for links opened from outside the built-in YouTube screen too.
             val id = com.lnxv.player.core.youtube.YouTubeClient
                 .extractVideoId(video.path.ifEmpty { video.uri.toString() })
+            youTubeVideoId = id
             val stream = id?.let {
                 runCatching { com.lnxv.player.core.youtube.YouTubeClient.resolve(it, getApplication()) }.getOrNull()?.getOrNull()
             }
@@ -350,6 +373,7 @@ class PlayerViewModel(
                     title = stream.title,
                     audioUri = stream.audioUrl?.let(Uri::parse)
                 )
+                publishYouTubeQualities(stream)
                 playerManager.applyRememberedTracks(pendingTracks)
                 playerManager.setPlaybackSpeed(speed)
                 playerManager.setSkipSilence(userPrefs.value.isEnabled(com.lnxv.player.core.flags.FeatureFlag.SKIP_SILENCE))
@@ -358,6 +382,7 @@ class PlayerViewModel(
             }
             // Last resort: PlayerScreen hosts the mobile watch page; controls stay native around it.
             playerManager.pause()
+            if (id != null) _uiState.value = _uiState.value.copy(youtubeWebVideoId = id)
             refreshOutputRoute()
             return
         }
@@ -371,6 +396,10 @@ class PlayerViewModel(
             title = if (video.isVault) "Private video" else video.title,
             audioUri = video.audioUrl?.let(Uri::parse)
         )
+        // Search results arrive pre-resolved: reuse that resolve's format list for the quality menu.
+        video.youtubeId?.let { id ->
+            com.lnxv.player.core.youtube.YouTubeClient.cachedStream(id)?.let { publishYouTubeQualities(it) }
+        }
         playerManager.applyRememberedTracks(pendingTracks)
         playerManager.setPlaybackSpeed(speed)
         playerManager.setSkipSilence(userPrefs.value.isEnabled(com.lnxv.player.core.flags.FeatureFlag.SKIP_SILENCE))
@@ -565,7 +594,58 @@ class PlayerViewModel(
     )
     fun cancelSleepTimer() = playerManager.cancelSleepTimer()
 
-    fun selectVideoQuality(quality: com.lnxv.player.core.model.VideoQualityInfo) = playerManager.selectVideoQuality(quality)
+    fun selectVideoQuality(quality: com.lnxv.player.core.model.VideoQualityInfo) {
+        // YouTube hands out one format per playback, so a "quality change" is a re-resolve at that height.
+        val id = youTubeVideoId
+        if (id == null || quality.isAuto) {
+            playerManager.selectVideoQuality(quality)
+            return
+        }
+        viewModelScope.launch {
+            val pos = playerManager.positionMs.value
+            val speed = playerManager.playbackState.value.playbackSpeed
+            val stream = runCatching {
+                com.lnxv.player.core.youtube.YouTubeClient
+                    .resolve(id, getApplication(), preferredHeight = quality.height)
+            }.getOrNull()?.getOrNull() ?: return@launch
+            playerManager.prepareAndPlay(
+                uri = Uri.parse(stream.videoUrl),
+                startPositionMs = pos,
+                externalSubtitleUri = null,
+                title = stream.title,
+                audioUri = stream.audioUrl?.let(Uri::parse)
+            )
+            publishYouTubeQualities(stream)
+            playerManager.setPlaybackSpeed(speed)
+        }
+    }
+
+    /** Shows every YouTube format in the quality menu instead of the single track ExoPlayer sees. */
+    private fun publishYouTubeQualities(stream: com.lnxv.player.core.youtube.YouTubeClient.VideoStream) {
+        android.util.Log.i(
+            "LNXVYT",
+            "qualities=[${stream.qualities.joinToString { it.label }}] selected=${stream.height}p"
+        )
+        if (stream.qualities.isEmpty()) {
+            playerManager.setVideoQualityOverrides(emptyList())
+            return
+        }
+        playerManager.setVideoQualityOverrides(
+            stream.qualities.map { q ->
+                com.lnxv.player.core.model.VideoQualityInfo(
+                    id = "yt_${q.itag}",
+                    width = q.width,
+                    height = q.height,
+                    bitrate = q.bitrate,
+                    frameRate = q.fps,
+                    label = q.label,
+                    isSelected = q.height == stream.height,
+                    isAuto = false
+                )
+            }
+        )
+    }
+
     fun selectAudioTrack(track: AudioTrackInfo) = playerManager.selectAudioTrack(track)
     fun selectSubtitleTrack(track: SubtitleTrackInfo?) = playerManager.selectSubtitleTrack(track)
 

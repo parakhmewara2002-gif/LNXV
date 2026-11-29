@@ -31,6 +31,12 @@ interface PlayerController {
     val virtualizerStrength: StateFlow<Int>
     val boostMb: StateFlow<Int>
     val audioOnly: StateFlow<Boolean>
+    /**
+     * True when the current googlevideo stream was refused with HTTP 403. YouTube caps direct stream
+     * URLs on some networks ("preview" limit), so the player route renders the in-app web player instead.
+     */
+    val youtubeStreamBlocked: StateFlow<Boolean>
+    fun clearYouTubeStreamBlocked()
 
     var owner: Any?
     var isVideoScreenActive: Boolean
@@ -79,6 +85,11 @@ interface PlayerController {
     fun startSleepTimer(minutes: Int, fadeOut: Boolean = false)
     fun cancelSleepTimer()
     fun selectVideoQuality(quality: com.lnxv.player.core.model.VideoQualityInfo)
+    /**
+     * Replaces the quality menu contents for sources that expose a single track (YouTube hands out one
+     * format per playback). Passing an empty list restores the track-derived list.
+     */
+    fun setVideoQualityOverrides(list: List<com.lnxv.player.core.model.VideoQualityInfo>)
     fun selectAudioTrack(track: AudioTrackInfo)
     fun selectSubtitleTrack(track: SubtitleTrackInfo?)
     fun setAudioDelayMs(ms: Long)

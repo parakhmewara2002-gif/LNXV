@@ -27,7 +27,19 @@ object YouTubeClient {
         val durationMs: Long,
         val width: Int,
         val height: Int,
-        val thumbnailUrl: String?
+        val thumbnailUrl: String?,
+        /** Every adaptive video format YouTube offered, best first. Empty when only a muxed/HLS stream exists. */
+        val qualities: List<QualityOption> = emptyList()
+    )
+
+    /** One selectable YouTube video format. [height] is the identity: switching re-resolves at that height. */
+    data class QualityOption(
+        val itag: Int,
+        val width: Int,
+        val height: Int,
+        val bitrate: Int,
+        val fps: Float,
+        val label: String
     )
 
     data class SearchItem(
@@ -35,7 +47,8 @@ object YouTubeClient {
         val title: String,
         val channel: String,
         val duration: String,
-        val thumbnailUrl: String?
+        val thumbnailUrl: String?,
+        val channelId: String? = null
     )
 
     private const val BROWSER_UA =
@@ -44,6 +57,15 @@ object YouTubeClient {
     private val YOUTUBE_PATTERN = Pattern.compile(
         "^https?://(?:www\\.|m\\.)?(?:youtube\\.com/(?:watch\\?v=|embed/|shorts/|v/)|youtu\\.be/)([a-zA-Z0-9_-]{11})"
     )
+
+    /** Last successful resolve per video id, so the player can reuse the quality list without a second request. */
+    private val streamCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, VideoStream>>()
+
+    /** A resolve from the last 10 minutes, or null when nothing is cached. */
+    fun cachedStream(videoId: String): VideoStream? {
+        val entry = streamCache[videoId] ?: return null
+        return if (System.currentTimeMillis() - entry.first < 10 * 60_000L) entry.second else null
+    }
 
     fun isYouTubeUrl(url: String): Boolean {
         val trimmed = url.trim()
@@ -143,7 +165,59 @@ object YouTubeClient {
         return url
     }
 
-    private fun streamFrom(json: JSONObject): VideoStream? {
+    private data class Muxed(val url: String, val width: Int, val height: Int)
+
+    /** Best progressive (video+audio) format, if the response has one. */
+    private fun bestMuxed(streaming: JSONObject): Muxed? {
+        var best: Muxed? = null
+        streaming.optJSONArray("formats")?.let { formats ->
+            for (i in 0 until formats.length()) {
+                val f = formats.optJSONObject(i) ?: continue
+                if (!f.optString("mimeType").startsWith("video/")) continue
+                val url = directUrl(f) ?: continue
+                val h = f.optInt("height", 0)
+                if (best == null || h > best.height) {
+                    best = Muxed(url, f.optInt("width", 0), h)
+                }
+            }
+        }
+        return best
+    }
+
+    /**
+     * YouTube answers playabilityStatus OK and still hands out URLs that the CDN later rejects with HTTP 403
+     * (bot gating; common for licensed music). Checking the first bytes here lets the caller fall through to the
+     * next client instead of handing a dead URL to ExoPlayer ("The server rejected the request").
+     *
+     * Only a definitive 4xx counts as dead: network hiccups must not block playback.
+     */
+    private fun usable(url: String): Boolean {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 5000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", BROWSER_UA)
+                setRequestProperty("Range", "bytes=0-1")
+            }
+            val code = conn.responseCode
+            if (code in 400..499) {
+                runCatching { conn.errorStream?.close() }
+                false
+            } else {
+                runCatching { conn.inputStream?.close() }
+                true
+            }
+        } catch (_: Exception) {
+            true
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
+    private fun streamFrom(json: JSONObject, preferredHeight: Int = 0): VideoStream? {
         if (json.optJSONObject("playabilityStatus")?.optString("status") != "OK") return null
         val streaming = json.optJSONObject("streamingData") ?: return null
         val details = json.optJSONObject("videoDetails")
@@ -153,12 +227,10 @@ object YouTubeClient {
         val thumbs = details?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
         val thumb = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")
 
-        // 1. Adaptive: best H.264 video + AAC audio, merged by the player. muxed formats are always 360p, so
-        // adaptive is preferred whenever both halves exist; the 1080p cap keeps decoding within low-end hardware.
-        var videoUrl: String? = null
-        var videoW = 0
-        var videoH = 0
-        var videoScore = -1L
+        // 1. Adaptive: best H.264 video + AAC audio, merged by the player. Every format is kept so the
+        // quality menu can offer the same choices the YouTube app does.
+        data class VideoFormat(val url: String, val itag: Int, val width: Int, val height: Int, val bitrate: Int, val fps: Float, val avc: Boolean)
+        val videos = mutableListOf<VideoFormat>()
         var audioUrl: String? = null
         var audioScore = -1L
         streaming.optJSONArray("adaptiveFormats")?.let { formats ->
@@ -170,17 +242,15 @@ object YouTubeClient {
                 if (mime.startsWith("video/")) {
                     val h = f.optInt("height", 0)
                     if (h <= 0 || h > 1080) continue
-                    // avc1 = hardware H.264 on every device; VP9/AV1 adaptive is often software-decoded (jank + heat).
-                    // Prefer <=720p (native on most phones, far less bandwidth) before falling back to 1080p.
-                    val codecBonus = if (mime.contains("avc1")) 10_000_000_000L else 0L
-                    val sizeBonus = if (h <= 720) 1_000_000_000L else 0L
-                    val score = codecBonus + sizeBonus + h.toLong() * 1_000_000L + bitrate
-                    if (score > videoScore) {
-                        videoScore = score
-                        videoUrl = url
-                        videoW = f.optInt("width", 0)
-                        videoH = h
-                    }
+                    videos += VideoFormat(
+                        url = url,
+                        itag = f.optInt("itag", 0),
+                        width = f.optInt("width", 0),
+                        height = h,
+                        bitrate = bitrate,
+                        fps = f.optDouble("fps", 30.0).toFloat(),
+                        avc = mime.contains("avc1")
+                    )
                 } else if (mime.startsWith("audio/")) {
                     // Prefer AAC (hardware decode everywhere) at similar bitrate.
                     val score = bitrate.toLong() + if (mime.contains("mp4a")) 1_000_000L else 0L
@@ -191,29 +261,45 @@ object YouTubeClient {
                 }
             }
         }
-        if (videoUrl != null && audioUrl != null) {
-            return VideoStream(videoUrl, audioUrl, title, author, durationMs, videoW, videoH, thumb)
+
+        // One entry per resolution: H.264 wins (hardware decode on every device), then the highest bitrate.
+        val perHeight = videos
+            .groupBy { it.height }
+            .map { (_, list) -> list.maxByOrNull { (if (it.avc) 1_000_000_000L else 0L) + it.bitrate }!! }
+            .sortedByDescending { it.height }
+        val qualities = perHeight.map {
+            QualityOption(
+                itag = it.itag,
+                width = it.width,
+                height = it.height,
+                bitrate = it.bitrate,
+                fps = it.fps,
+                label = "${it.height}p" + (if (it.fps > 30.5f) it.fps.toInt().toString() else "")
+            )
+        }
+
+        val chosen = when {
+            videos.isEmpty() -> null
+            // User asked for a specific height: exact match, else the closest lower one.
+            preferredHeight > 0 -> perHeight.firstOrNull { it.height == preferredHeight }
+                ?: perHeight.firstOrNull { it.height < preferredHeight }
+                ?: perHeight.last()
+            // Default: H.264 at <=720p (native on most phones, far less bandwidth) before anything bigger.
+            else -> perHeight.firstOrNull { it.avc && it.height <= 720 }
+                ?: perHeight.firstOrNull { it.height <= 720 }
+                ?: perHeight.firstOrNull { it.avc }
+                ?: perHeight.first()
+        }
+
+        if (chosen != null && audioUrl != null) {
+            return VideoStream(
+                chosen.url, audioUrl, title, author, durationMs, chosen.width, chosen.height, thumb, qualities
+            )
         }
 
         // 2. Muxed stream (video + audio in one file): no merge, but YouTube only serves it at 360p.
-        var muxedUrl: String? = null
-        var muxedW = 0
-        var muxedH = 0
-        streaming.optJSONArray("formats")?.let { formats ->
-            for (i in 0 until formats.length()) {
-                val f = formats.optJSONObject(i) ?: continue
-                if (!f.optString("mimeType").startsWith("video/")) continue
-                val url = directUrl(f) ?: continue
-                val h = f.optInt("height", 0)
-                if (muxedUrl == null || h > muxedH) {
-                    muxedUrl = url
-                    muxedW = f.optInt("width", 0)
-                    muxedH = h
-                }
-            }
-        }
-        if (muxedUrl != null) {
-            return VideoStream(muxedUrl, null, title, author, durationMs, muxedW, muxedH, thumb)
+        bestMuxed(streaming)?.let {
+            return VideoStream(it.url, null, title, author, durationMs, it.width, it.height, thumb)
         }
 
         // 3. Live streams only expose an HLS manifest.
@@ -224,7 +310,11 @@ object YouTubeClient {
         return null
     }
 
-    suspend fun resolve(rawUrlOrId: String, context: android.content.Context? = null): Result<VideoStream> =
+    suspend fun resolve(
+        rawUrlOrId: String,
+        context: android.content.Context? = null,
+        preferredHeight: Int = 0
+    ): Result<VideoStream> =
         withContext(Dispatchers.IO) {
             val videoId = if (rawUrlOrId.length == 11 && !rawUrlOrId.contains("/")) rawUrlOrId
             else extractVideoId(rawUrlOrId)
@@ -241,8 +331,36 @@ object YouTubeClient {
                     reason = playability?.optString("reason")?.takeIf { it.isNotBlank() } ?: status
                     continue
                 }
-                streamFrom(json)?.let { return@withContext Result.success(it) }
-                reason = "No playable stream"
+                val stream = streamFrom(json, preferredHeight)
+                if (stream == null) {
+                    reason = "No playable stream"
+                    continue
+                }
+                val videoOk = usable(stream.videoUrl)
+                val audioOk = stream.audioUrl?.let { usable(it) } ?: true
+                android.util.Log.i(
+                    "LNXVYT",
+                    "client=${client.name} video=$videoOk audio=$audioOk muxed=${stream.audioUrl == null}"
+                )
+                if (videoOk && audioOk) {
+                    streamCache[videoId] = System.currentTimeMillis() to stream
+                    return@withContext Result.success(stream)
+                }
+
+                // Adaptive pair rejected: a muxed 360p file from the same response may still be signed correctly.
+                val muxed = json.optJSONObject("streamingData")?.let { bestMuxed(it) }
+                if (muxed != null && usable(muxed.url)) {
+                    val details = json.optJSONObject("videoDetails")
+                    val title = details?.optString("title")?.takeIf { it.isNotBlank() } ?: "YouTube Video"
+                    val author = details?.optString("author")?.takeIf { it.isNotBlank() } ?: "YouTube"
+                    val durationMs = (details?.optString("lengthSeconds")?.toLongOrNull() ?: 0L) * 1000L
+                    val thumbs = details?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                    val thumb = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")
+                    val muxedStream = VideoStream(muxed.url, null, title, author, durationMs, muxed.width, muxed.height, thumb)
+                    streamCache[videoId] = System.currentTimeMillis() to muxedStream
+                    return@withContext Result.success(muxedStream)
+                }
+                reason = "Stream URL was rejected (HTTP 4xx)"
             }
             Result.failure(Exception(reason ?: "Could not extract stream"))
         }
@@ -301,7 +419,9 @@ object YouTubeClient {
             val results = mutableListOf<SearchItem>()
             if (items != null) {
                 for (i in 0 until items.length()) {
-                    val item = items.optJSONObject(i)?.optJSONObject("compactVideoRenderer") ?: continue
+                    val item = items.optJSONObject(i)?.optJSONObject("compactVideoRenderer")
+                        ?: items.optJSONObject(i)?.optJSONObject("videoRenderer")
+                        ?: continue
                     val id = item.optString("videoId")
                     if (id.isEmpty()) continue
 
@@ -309,7 +429,11 @@ object YouTubeClient {
                     val title = titleObj?.optString("text") ?: "YouTube Video"
 
                     val byline = item.optJSONObject("shortBylineText")?.optJSONArray("runs")?.optJSONObject(0)
+                        ?: item.optJSONObject("longBylineText")?.optJSONArray("runs")?.optJSONObject(0)
+                        ?: item.optJSONObject("ownerText")?.optJSONArray("runs")?.optJSONObject(0)
                     val channel = byline?.optString("text") ?: ""
+                    val channelId = byline?.optJSONObject("navigationEndpoint")
+                        ?.optJSONObject("browseEndpoint")?.optString("browseId")?.takeIf { it.isNotBlank() }
 
                     val lengthObj = item.optJSONObject("lengthText")
                     val duration = lengthObj?.optString("simpleText")
@@ -324,7 +448,8 @@ object YouTubeClient {
                             title = title,
                             channel = channel,
                             duration = duration,
-                            thumbnailUrl = thumbUrl
+                            thumbnailUrl = thumbUrl,
+                            channelId = channelId
                         )
                     )
                 }
@@ -334,5 +459,88 @@ object YouTubeClient {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    /**
+     * Latest uploads of a channel, via the same InnerTube browse endpoint the YouTube app uses.
+     * YouTube keeps moving these lists between renderers, so every `videoRenderer` in the tree is collected.
+     */
+    suspend fun channelVideos(channelId: String): Result<List<SearchItem>> = withContext(Dispatchers.IO) {
+        try {
+            val client = CLIENTS.first()
+            val conn = (URL("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 15000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("User-Agent", userAgentFor(client))
+                setRequestProperty("X-YouTube-Client-Name", client.headerId)
+                setRequestProperty("X-YouTube-Client-Version", client.version)
+                setRequestProperty("Origin", "https://www.youtube.com")
+                getBrowserCookies()?.let { setRequestProperty("Cookie", it) }
+            }
+            val payload = JSONObject().apply {
+                put("context", JSONObject().apply {
+                    put("client", JSONObject().apply {
+                        put("hl", "en")
+                        put("gl", "US")
+                        put("clientName", client.name)
+                        put("clientVersion", client.version)
+                        client.deviceModel?.let { put("deviceModel", it) }
+                        client.androidSdk?.let {
+                            put("androidSdkVersion", it)
+                            put("osName", "Android")
+                            put("osVersion", "12")
+                        }
+                    })
+                })
+                put("browseId", channelId)
+                put("params", "EgZ2aWRlb3PyBgQKAjoA") // Videos tab
+            }
+            OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(payload.toString()) }
+            if (conn.responseCode != 200) {
+                return@withContext Result.failure(Exception("Channel failed with HTTP ${conn.responseCode}"))
+            }
+            val text = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
+            Result.success(collectVideoRenderers(JSONObject(text)))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** Walks the whole response tree and turns every videoRenderer into a list item (order preserved). */
+    private fun collectVideoRenderers(root: JSONObject): List<SearchItem> {
+        val out = LinkedHashMap<String, SearchItem>()
+        fun parse(v: JSONObject): SearchItem? {
+            val id = v.optString("videoId").takeIf { it.isNotBlank() } ?: return null
+            val title = v.optJSONObject("title")?.let { t ->
+                t.optString("simpleText").takeIf { it.isNotBlank() }
+                    ?: t.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
+            } ?: "YouTube Video"
+            val owner = v.optJSONObject("ownerText")?.optJSONArray("runs")?.optJSONObject(0)
+                ?: v.optJSONObject("shortBylineText")?.optJSONArray("runs")?.optJSONObject(0)
+                ?: v.optJSONObject("longBylineText")?.optJSONArray("runs")?.optJSONObject(0)
+            val channel = owner?.optString("text") ?: ""
+            val channelId = owner?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+                ?.optString("browseId")?.takeIf { it.isNotBlank() }
+            val duration = v.optJSONObject("lengthText")?.optString("simpleText")
+                ?: v.optJSONObject("lengthText")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text") ?: ""
+            val thumbs = v.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            val thumb = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")
+            return SearchItem(id, title, channel, duration, thumb, channelId)
+        }
+        fun walk(node: Any?) {
+            when (node) {
+                is JSONObject -> {
+                    node.optJSONObject("videoRenderer")?.let { parse(it)?.let { v -> out.putIfAbsent(v.videoId, v) } }
+                    node.optJSONObject("compactVideoRenderer")?.let { parse(it)?.let { v -> out.putIfAbsent(v.videoId, v) } }
+                    for (key in node.keys()) walk(node.opt(key))
+                }
+                is org.json.JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
+            }
+        }
+        walk(root)
+        return out.values.take(30)
     }
 }

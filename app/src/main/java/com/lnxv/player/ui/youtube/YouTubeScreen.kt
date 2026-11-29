@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -81,6 +82,26 @@ fun YouTubeScreen(
     var isLoading by remember { mutableStateOf(false) }
     var resolvingId by remember { mutableStateOf<String?>(null) }
     var showSignInDialog by remember { mutableStateOf(false) }
+    var channelId by remember { mutableStateOf<String?>(null) }
+    var channelName by remember { mutableStateOf("") }
+    var channelResults by remember { mutableStateOf<List<YouTubeClient.SearchItem>>(emptyList()) }
+    var channelLoading by remember { mutableStateOf(false) }
+
+    fun openChannel(id: String, name: String) {
+        channelId = id
+        channelName = name
+        channelResults = emptyList()
+        channelLoading = true
+        scope.launch {
+            YouTubeClient.channelVideos(id).onSuccess {
+                channelResults = it
+                channelLoading = false
+            }.onFailure {
+                channelLoading = false
+                Toast.makeText(context, it.message ?: "Could not load channel", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     // Debounced search: one request per pause in typing, and LaunchedEffect cancels the previous request so
     // out-of-order responses cannot overwrite newer results.
@@ -120,7 +141,8 @@ fun YouTubeScreen(
                     dateAddedSec = System.currentTimeMillis() / 1000,
                     folderPath = "YouTube",
                     folderName = "YouTube",
-                    audioUrl = stream.audioUrl
+                    audioUrl = stream.audioUrl,
+                    youtubeId = item.videoId
                 )
                 session.pendingOpenVideoId.value = LNXVApplication.TRANSIENT_VIDEO_ID
             }.onFailure { err ->
@@ -158,6 +180,28 @@ fun YouTubeScreen(
                 .padding(horizontal = 16.dp)
         ) {
             Spacer(modifier = Modifier.height(12.dp))
+            if (channelId != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { channelId = null }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to search",
+                            tint = appColors.textPrimary
+                        )
+                    }
+                    Text(
+                        text = channelName,
+                        color = appColors.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -190,9 +234,31 @@ fun YouTubeScreen(
                     )
                 }
             }
+            }
             Spacer(modifier = Modifier.height(16.dp))
 
-            if (isLoading) {
+            if (channelId != null) {
+                if (channelLoading) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = appColors.accent)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(channelResults, key = { it.videoId }) { item ->
+                            YouTubeVideoRow(
+                                item = item,
+                                isResolving = resolvingId == item.videoId,
+                                onPlay = { playVideo(item) },
+                                onChannelClick = { id, name -> openChannel(id, name) }
+                            )
+                        }
+                        item { Spacer(modifier = Modifier.height(24.dp)) }
+                    }
+                }
+            } else if (isLoading) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = appColors.accent)
                 }
@@ -219,76 +285,12 @@ fun YouTubeScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     items(results, key = { it.videoId }) { item ->
-                        val isResolvingThis = resolvingId == item.videoId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(appColors.glassFill)
-                                .clickable { playVideo(item) }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 110.dp, height = 66.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.Black),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (item.thumbnailUrl != null) {
-                                    AsyncImage(
-                                        model = item.thumbnailUrl,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                                if (isResolvingThis) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = appColors.accent,
-                                            modifier = Modifier.size(24.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                    }
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .padding(4.dp)
-                                            .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
-                                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(item.duration, color = Color.White, fontSize = 10.sp)
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.width(12.dp))
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.title,
-                                    color = appColors.textPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = item.channel,
-                                    color = appColors.textSecondary,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+                        YouTubeVideoRow(
+                            item = item,
+                            isResolving = resolvingId == item.videoId,
+                            onPlay = { playVideo(item) },
+                            onChannelClick = { id, name -> openChannel(id, name) }
+                        )
                     }
                     item {
                         Spacer(modifier = Modifier.height(24.dp))
@@ -399,6 +401,91 @@ fun YouTubeScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/** One search/channel result. The channel line is its own tap target: it opens that channel's uploads. */
+@Composable
+private fun YouTubeVideoRow(
+    item: YouTubeClient.SearchItem,
+    isResolving: Boolean,
+    onPlay: () -> Unit,
+    onChannelClick: (String, String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(appColors.glassFill)
+            .clickable { onPlay() }
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 110.dp, height = 66.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            if (item.thumbnailUrl != null) {
+                AsyncImage(
+                    model = item.thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (isResolving) {
+                Box(
+                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = appColors.accent,
+                        modifier = Modifier.size(24.dp),
+                        strokeWidth = 2.dp
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Text(item.duration, color = Color.White, fontSize = 10.sp)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                color = appColors.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = item.channel,
+                color = if (item.channelId != null) appColors.accent else appColors.textSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(enabled = item.channelId != null) {
+                        item.channelId?.let { onChannelClick(it, item.channel) }
+                    }
+                    .padding(vertical = 2.dp)
+            )
         }
     }
 }
