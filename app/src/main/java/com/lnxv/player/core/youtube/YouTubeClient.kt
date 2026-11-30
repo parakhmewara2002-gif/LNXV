@@ -107,6 +107,12 @@ object YouTubeClient {
         InnertubeClient("ANDROID", "19.44.38", "3", "Pixel 7", 34)
     )
 
+    /** User-Agent matching the Innertube client that minted a googlevideo URL (its `c=` query parameter). */
+    fun userAgentForClientParam(c: String?): String? {
+        val client = CLIENTS.firstOrNull { it.name.equals(c, ignoreCase = true) } ?: return null
+        return userAgentFor(client)
+    }
+
     private fun userAgentFor(c: InnertubeClient): String = when (c.name) {
         "ANDROID_VR" ->
             "com.google.android.apps.youtube.vr.oculus/${c.version} (Linux; U; Android 12; en_US; Quest 3 Build/SQ3A.220605.009.A1) gzip"
@@ -192,6 +198,8 @@ object YouTubeClient {
      * Only a definitive 4xx counts as dead: network hiccups must not block playback.
      */
     private fun usable(url: String): Boolean {
+        val ua = userAgentForClientParam(runCatching { android.net.Uri.parse(url).getQueryParameter("c") }.getOrNull())
+            ?: BROWSER_UA
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -199,7 +207,7 @@ object YouTubeClient {
                 connectTimeout = 5000
                 readTimeout = 5000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", BROWSER_UA)
+                setRequestProperty("User-Agent", ua)
                 setRequestProperty("Range", "bytes=0-1")
             }
             val code = conn.responseCode
@@ -313,7 +321,8 @@ object YouTubeClient {
     suspend fun resolve(
         rawUrlOrId: String,
         context: android.content.Context? = null,
-        preferredHeight: Int = 0
+        preferredHeight: Int = 0,
+        clientOffset: Int = 0
     ): Result<VideoStream> =
         withContext(Dispatchers.IO) {
             val videoId = if (rawUrlOrId.length == 11 && !rawUrlOrId.contains("/")) rawUrlOrId
@@ -323,7 +332,8 @@ object YouTubeClient {
             }
 
             var reason: String? = null
-            for (client in CLIENTS) {
+            val off = clientOffset.mod(CLIENTS.size)
+            for (client in CLIENTS.drop(off) + CLIENTS.take(off)) {
                 val json = runCatching { requestPlayer(videoId, client) }.getOrNull() ?: continue
                 val playability = json.optJSONObject("playabilityStatus")
                 val status = playability?.optString("status")

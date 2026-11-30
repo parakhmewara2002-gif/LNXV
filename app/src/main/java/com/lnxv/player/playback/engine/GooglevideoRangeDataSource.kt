@@ -62,6 +62,9 @@ private class GooglevideoRangeDataSource(
             totalLength = C.LENGTH_UNSET.toLong()
             return delegate.open(dataSpec)
         }
+        com.lnxv.player.core.youtube.YouTubeClient
+            .userAgentForClientParam(dataSpec.uri.getQueryParameter("c"))
+            ?.let { delegate.setRequestProperty("User-Agent", it) }
         totalLength = clenOf(dataSpec.uri)
         return openChunk()
     }

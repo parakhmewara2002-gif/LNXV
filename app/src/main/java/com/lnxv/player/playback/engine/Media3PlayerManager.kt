@@ -163,9 +163,12 @@ class Media3PlayerManager(private val context: Context) : PlayerController, Play
                             HttpFailureLoggerFactory(
                                 GooglevideoRangeDataSourceFactory(
                                     androidx.media3.datasource.DefaultHttpDataSource.Factory()
-                                        .setUserAgent(
-                                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                                                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                                        // Default header (not setUserAgent) so a per-request UA can override it.
+                                        .setDefaultRequestProperties(
+                                            mapOf(
+                                                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+                                                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                                            )
                                         )
                                         .setAllowCrossProtocolRedirects(true)
                                 )

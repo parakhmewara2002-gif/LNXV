@@ -248,7 +248,7 @@ class PlayerViewModel(
                     val speed = playerManager.playbackState.value.playbackSpeed
                     val stream = runCatching {
                         com.lnxv.player.core.youtube.YouTubeClient
-                            .resolve(id, getApplication(), preferredHeight = youTubePreferredHeight)
+                            .resolve(id, getApplication(), preferredHeight = youTubePreferredHeight, clientOffset = youTubeRetryTimes.size)
                     }.getOrNull()?.getOrNull()
                     if (stream != null) {
                         android.util.Log.i("LNXVYT", "stream blocked: retrying with fresh URL (id=$id pos=$pos)")
@@ -266,6 +266,13 @@ class PlayerViewModel(
                 }
                 playerManager.pause()
                 android.util.Log.i("LNXVYT", "stream blocked: switching to embedded web player (id=$id)")
+                runCatching {
+                    val info = com.lnxv.player.playback.engine.LastHttpFailure.text.ifBlank { "no HTTP detail" }
+                    val app = getApplication<Application>()
+                    val clip = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clip.setPrimaryClip(android.content.ClipData.newPlainText("LNXV YouTube error", info))
+                    android.widget.Toast.makeText(app, "YouTube stream error (copied): $info", android.widget.Toast.LENGTH_LONG).show()
+                }
                 if (id != null) _uiState.value = _uiState.value.copy(youtubeWebVideoId = id)
             }
         }
