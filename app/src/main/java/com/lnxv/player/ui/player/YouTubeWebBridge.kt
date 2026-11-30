@@ -76,28 +76,38 @@ class YouTubeWebBridge {
     }
 
     /** Injects the reporting script; safe to call on every page load (the script guards itself). */
-    fun install() = run(DRIVER_JS)
+    fun install() {
+        run(DRIVER_JS)
+        setFit(fit)
+    }
 
-    fun play() = run("var v=document.querySelector('video');if(v)v.play();")
+    fun play() = run("$GET_P var v=document.querySelector('video');if(p&&p.playVideo)p.playVideo();else if(v)v.play();")
 
-    fun pause() = run("var v=document.querySelector('video');if(v)v.pause();")
+    fun pause() = run("$GET_P var v=document.querySelector('video');if(p&&p.pauseVideo)p.pauseVideo();else if(v)v.pause();")
 
-    fun togglePlay() = run("var v=document.querySelector('video');if(v){if(v.paused)v.play();else v.pause();}")
+    fun togglePlay() = run(
+        "$GET_P var v=document.querySelector('video');if(v){if(v.paused){if(p&&p.playVideo)p.playVideo();else v.play();}" +
+            "else{if(p&&p.pauseVideo)p.pauseVideo();else v.pause();}}"
+    )
 
     fun seekTo(ms: Long) {
         val s = (ms.coerceAtLeast(0L) / 1000.0)
-        run("var v=document.querySelector('video');if(v)v.currentTime=$s;")
+        run("$GET_P var v=document.querySelector('video');if(p&&p.seekTo)p.seekTo($s,true);else if(v)v.currentTime=$s;")
     }
 
     fun seekBy(deltaMs: Long) {
         val d = deltaMs / 1000.0
         run(
-            "var v=document.querySelector('video');if(v){var t=v.currentTime+($d);" +
-                "var m=isFinite(v.duration)?v.duration:t;v.currentTime=Math.max(0,Math.min(m,t));}"
+            "$GET_P var v=document.querySelector('video');if(v){var t=v.currentTime+($d);" +
+                "var m=isFinite(v.duration)?v.duration:t;t=Math.max(0,Math.min(m,t));" +
+                "if(p&&p.seekTo)p.seekTo(t,true);else v.currentTime=t;}"
         )
     }
 
-    fun setSpeed(speed: Float) = run("var v=document.querySelector('video');if(v)v.playbackRate=${speed.coerceIn(0.25f, 4f)};")
+    fun setSpeed(speed: Float) {
+        val r = speed.coerceIn(0.25f, 4f)
+        run("$GET_P var v=document.querySelector('video');if(p&&p.setPlaybackRate)p.setPlaybackRate($r);if(v)v.playbackRate=$r;")
+    }
 
     fun startSpeedPreview(speed: Float) {
         if (savedSpeed == null) {
@@ -111,11 +121,20 @@ class YouTubeWebBridge {
         savedSpeed = null
     }
 
+    @Volatile
+    private var fit = "contain"
+
+    /** Mirrors the player's aspect mode on the page's video: "contain" (fit), "cover" (fill/zoom) or "fill" (stretch). */
+    fun setFit(value: String) {
+        fit = if (value == "cover" || value == "fill") value else "contain"
+        run("document.documentElement.style.setProperty('--lnxv-fit','$fit');")
+    }
+
     /** [name] is YouTube's own spelling ("hd1080", "large", ...); anything else is ignored. */
     fun setQuality(name: String) {
         if (!name.matches(Regex("[a-z0-9]{3,12}"))) return
         run(
-            "var p=document.getElementById('movie_player');" +
+            "$GET_P " +
                 "if(p&&p.setPlaybackQualityRange){p.setPlaybackQualityRange('$name','$name');}" +
                 "if(p&&p.setPlaybackQuality){p.setPlaybackQuality('$name');}"
         )
@@ -128,6 +147,7 @@ class YouTubeWebBridge {
         if (applied && !startApplied) {
             startApplied = true
             if (startAtMs > 2000L) seekTo(startAtMs)
+            setFit(fit)
         }
         _state.value = WebVideoState(
             isPlaying = o.optBoolean("p"),
@@ -169,6 +189,10 @@ class YouTubeWebBridge {
             else -> null
         }
 
+        /** JS prelude: `p` = YouTube's player object (its internal API is what the page's own buttons call). */
+        private const val GET_P =
+            "var p=document.getElementById('movie_player')||document.querySelector('.html5-video-player');"
+
         private val DRIVER_JS = """
             if(window.__lnxv)return;window.__lnxv=1;
             var applied=false,n=0;
@@ -180,7 +204,7 @@ class YouTubeWebBridge {
                   'body{visibility:hidden!important}'+
                   'video{visibility:visible!important;position:fixed!important;top:0!important;left:0!important;'+
                   'width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;'+
-                  'object-fit:contain!important;z-index:2147483647!important;background:#000!important;'+
+                  'object-fit:var(--lnxv-fit,contain)!important;z-index:2147483647!important;background:#000!important;'+
                   'transform:none!important}';
                 (document.head||document.documentElement).appendChild(s);
               }
@@ -200,7 +224,7 @@ class YouTubeWebBridge {
               try{LNXVBridge.onState(JSON.stringify({a:applied,p:!el.paused&&!el.ended,
                 t:Math.round(el.currentTime*1000),d:fin?Math.round(d*1000):0,b:Math.round(b*1000),
                 r:el.playbackRate,w:(el.readyState<3&&!el.paused),e:el.ended}));}catch(x){}
-              if(n%8==0){var p=document.getElementById('movie_player');
+              if(n%8==0){var p=document.getElementById('movie_player')||document.querySelector('.html5-video-player');
                 if(p&&p.getAvailableQualityLevels){try{LNXVBridge.onQualities(JSON.stringify(
                   {l:p.getAvailableQualityLevels(),c:p.getPlaybackQuality()}));}catch(x){}}}
               n++;

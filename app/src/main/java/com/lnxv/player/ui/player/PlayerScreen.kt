@@ -355,8 +355,18 @@ fun PlayerScreen(
                 androidx.compose.runtime.DisposableEffect(Unit) {
                     onDispose { viewModel.webBridge.detach() }
                 }
+                LaunchedEffect(playbackState.aspectRatio, webBridgeActive) {
+                    viewModel.webBridge.setFit(
+                        when (playbackState.aspectRatio) {
+                            AspectRatioMode.FIT, AspectRatioMode.ORIGINAL -> "contain"
+                            AspectRatioMode.FILL -> "cover"
+                            else -> "fill"
+                        }
+                    )
+                }
                 AndroidView(
-                    modifier = Modifier.fillMaxSize(),
+                    // Same aspect box / zoom / rotation / flip as the native surface.
+                    modifier = if (webBridgeActive) surfaceModifier else Modifier.fillMaxSize(),
                     factory = { ctx ->
                         android.webkit.WebView(ctx).apply {
                             layoutParams = FrameLayout.LayoutParams(

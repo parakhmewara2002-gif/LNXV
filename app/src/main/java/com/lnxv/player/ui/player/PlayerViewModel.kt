@@ -680,9 +680,9 @@ class PlayerViewModel(
 
     fun stats(): com.lnxv.player.core.model.PlayerStats = playerManager.statsSnapshot()
 
-    fun beginScrub() = playerManager.beginScrub()
-    fun scrubTo(positionMs: Long) = playerManager.scrubTo(positionMs)
-    fun endScrub() = playerManager.endScrub()
+    fun beginScrub() = if (webBridge.active.value) Unit else playerManager.beginScrub()
+    fun scrubTo(positionMs: Long) = if (webBridge.active.value) webBridge.seekTo(positionMs) else playerManager.scrubTo(positionMs)
+    fun endScrub() = if (webBridge.active.value) Unit else playerManager.endScrub()
 
     fun toggleScreenLock() = playerManager.toggleScreenLock()
 
