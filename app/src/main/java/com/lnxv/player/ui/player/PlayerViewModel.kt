@@ -72,6 +72,10 @@ class PlayerViewModel(
     private var pendingTracks: com.lnxv.player.core.model.RememberedTracks? = null
     /** Video id of the YouTube stream currently playing natively; null for non-YouTube sources. */
     private var youTubeVideoId: String? = null
+    /** Timestamps of recent fresh-URL retries after a blocked YouTube stream (see youtubeStreamBlocked collector). */
+    private val youTubeRetryTimes = mutableListOf<Long>()
+    /** Height last chosen from the quality menu (0 = best); reused when a blocked stream is re-resolved. */
+    private var youTubePreferredHeight = 0
     private var closed = false
 
     val userPrefs: StateFlow<UserPreferences> = dataStore.userPreferencesFlow.stateIn(
@@ -233,6 +237,33 @@ class PlayerViewModel(
                     ?: com.lnxv.player.core.youtube.YouTubeClient
                         .extractVideoId(video.path.ifEmpty { video.uri.toString() })
                 playerManager.clearYouTubeStreamBlocked()
+                // Seek / quality change opens a fresh CDN request; a stale or position-bound URL answers 403 there.
+                // Re-resolve a fresh URL and resume at the same position (max 2 tries per 30 s) before giving up
+                // and showing YouTube's web page.
+                val now = android.os.SystemClock.elapsedRealtime()
+                youTubeRetryTimes.removeAll { now - it > 30_000L }
+                if (id != null && _uiState.value.youtubeWebVideoId == null && youTubeRetryTimes.size < 2) {
+                    youTubeRetryTimes.add(now)
+                    val pos = playerManager.positionMs.value
+                    val speed = playerManager.playbackState.value.playbackSpeed
+                    val stream = runCatching {
+                        com.lnxv.player.core.youtube.YouTubeClient
+                            .resolve(id, getApplication(), preferredHeight = youTubePreferredHeight)
+                    }.getOrNull()?.getOrNull()
+                    if (stream != null) {
+                        android.util.Log.i("LNXVYT", "stream blocked: retrying with fresh URL (id=$id pos=$pos)")
+                        playerManager.prepareAndPlay(
+                            uri = Uri.parse(stream.videoUrl),
+                            startPositionMs = pos,
+                            externalSubtitleUri = null,
+                            title = stream.title,
+                            audioUri = stream.audioUrl?.let(Uri::parse)
+                        )
+                        publishYouTubeQualities(stream)
+                        playerManager.setPlaybackSpeed(speed)
+                        return@collect
+                    }
+                }
                 playerManager.pause()
                 android.util.Log.i("LNXVYT", "stream blocked: switching to embedded web player (id=$id)")
                 if (id != null) _uiState.value = _uiState.value.copy(youtubeWebVideoId = id)
@@ -601,6 +632,7 @@ class PlayerViewModel(
             playerManager.selectVideoQuality(quality)
             return
         }
+        youTubePreferredHeight = quality.height
         viewModelScope.launch {
             val pos = playerManager.positionMs.value
             val speed = playerManager.playbackState.value.playbackSpeed
