@@ -273,7 +273,8 @@ class PlayerViewModel(
                 playerManager.pause()
                 android.util.Log.i("LNXVYT", "stream blocked: switching to embedded web player (id=$id)")
                 runCatching {
-                    val info = com.lnxv.player.playback.engine.LastHttpFailure.text.ifBlank { "no HTTP detail" }
+                    val info = com.lnxv.player.playback.engine.LastHttpFailure.text.ifBlank { "no HTTP detail" } +
+                        " | hls: " + com.lnxv.player.core.youtube.YouTubeClient.hlsDiag.ifBlank { "not tried" }
                     val app = getApplication<Application>()
                     val clip = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     clip.setPrimaryClip(android.content.ClipData.newPlainText("LNXV YouTube error", info))

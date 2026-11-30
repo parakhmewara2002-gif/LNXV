@@ -107,6 +107,10 @@ object YouTubeClient {
         InnertubeClient("ANDROID", "19.44.38", "3", "Pixel 7", 34)
     )
 
+    /** Per-client outcome of the last HLS lookup, shown in the error message ("ANDROID_VR:noHLS IOS:fail"). */
+    @Volatile
+    var hlsDiag: String = ""
+
     /** UA of the client that produced the most recently resolved stream; used for URLs that carry no `c=` parameter. */
     @Volatile
     var streamUserAgent: String? = null
@@ -340,11 +344,14 @@ object YouTubeClient {
             // Direct https/DASH URLs now need a GVS PO token (403 mid-stream or on quality switch without one),
             // while the HLS manifest of the Android-family clients does not. Used as the retry path.
             if (preferHls) {
+                hlsDiag = ""
                 for (client in CLIENTS) {
-                    val json = runCatching { requestPlayer(videoId, client) }.getOrNull() ?: continue
-                    if (json.optJSONObject("playabilityStatus")?.optString("status") != "OK") continue
+                    val json = runCatching { requestPlayer(videoId, client) }.getOrNull()
+                    if (json == null) { hlsDiag += "${client.name}:noResp "; continue }
+                    val status = json.optJSONObject("playabilityStatus")?.optString("status")
+                    if (status != "OK") { hlsDiag += "${client.name}:$status "; continue }
                     val hls = json.optJSONObject("streamingData")?.optString("hlsManifestUrl").orEmpty()
-                    if (hls.isBlank()) continue
+                    if (hls.isBlank()) { hlsDiag += "${client.name}:noHLS "; continue }
                     val details = json.optJSONObject("videoDetails")
                     val title = details?.optString("title")?.takeIf { it.isNotBlank() } ?: "YouTube Video"
                     val author = details?.optString("author")?.takeIf { it.isNotBlank() } ?: "YouTube"
