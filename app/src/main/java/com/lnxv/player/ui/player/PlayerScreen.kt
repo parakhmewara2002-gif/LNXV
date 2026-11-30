@@ -435,6 +435,24 @@ fun PlayerScreen(
                         }
                     }
                 )
+                // The page loads in the background; until its video is ready the user only sees a plain loading state.
+                // After 15 s the cover lifts so a consent / sign-in screen stays usable.
+                var coverTimedOut by remember(yId) { mutableStateOf(false) }
+                LaunchedEffect(yId) {
+                    delay(15_000L)
+                    coverTimedOut = true
+                }
+                if (!webBridgeActive && !coverTimedOut) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black)
+                            .clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) {},
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
+                    }
+                }
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { fullscreenHost.apply { visibility = android.view.View.GONE } },

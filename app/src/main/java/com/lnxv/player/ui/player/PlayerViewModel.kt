@@ -291,7 +291,9 @@ class PlayerViewModel(
                 // and showing YouTube's web page.
                 val now = android.os.SystemClock.elapsedRealtime()
                 youTubeRetryTimes.removeAll { now - it > 30_000L }
-                if (id != null && _uiState.value.youtubeWebVideoId == null && youTubeRetryTimes.size < 2) {
+                if (id != null && _uiState.value.youtubeWebVideoId == null && youTubeRetryTimes.size < 2 &&
+                    !com.lnxv.player.core.youtube.YouTubeClient.directRecentlyBlocked()
+                ) {
                     youTubeRetryTimes.add(now)
                     val pos = playerManager.positionMs.value
                     val speed = playerManager.playbackState.value.playbackSpeed
@@ -321,14 +323,12 @@ class PlayerViewModel(
                 }
                 playerManager.pause()
                 android.util.Log.i("LNXVYT", "stream blocked: switching to embedded web player (id=$id)")
-                runCatching {
-                    val info = com.lnxv.player.playback.engine.LastHttpFailure.text.ifBlank { "no HTTP detail" } +
-                        " | hls: " + com.lnxv.player.core.youtube.YouTubeClient.hlsDiag.ifBlank { "not tried" }
-                    val app = getApplication<Application>()
-                    val clip = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    clip.setPrimaryClip(android.content.ClipData.newPlainText("LNXV YouTube error", info))
-                    android.widget.Toast.makeText(app, "YouTube stream error (copied): $info", android.widget.Toast.LENGTH_LONG).show()
-                }
+                com.lnxv.player.core.youtube.YouTubeClient.markDirectBlocked()
+                android.util.Log.i(
+                    "LNXVYT",
+                    "direct stream refused: ${com.lnxv.player.playback.engine.LastHttpFailure.text} | " +
+                        "hls: ${com.lnxv.player.core.youtube.YouTubeClient.hlsDiag}"
+                )
                 if (id != null) {
                     webBridge.reset(playerManager.positionMs.value)
                     _uiState.value = _uiState.value.copy(youtubeWebVideoId = id)
@@ -459,7 +459,7 @@ class PlayerViewModel(
             val id = com.lnxv.player.core.youtube.YouTubeClient
                 .extractVideoId(video.path.ifEmpty { video.uri.toString() })
             youTubeVideoId = id
-            val stream = id?.let {
+            val stream = id?.takeUnless { com.lnxv.player.core.youtube.YouTubeClient.directRecentlyBlocked() }?.let {
                 runCatching { com.lnxv.player.core.youtube.YouTubeClient.resolve(it, getApplication()) }.getOrNull()?.getOrNull()
             }
             if (stream != null) {

@@ -130,6 +130,17 @@ object YouTubeClient {
 
     private val STREAM_CLIENTS = listOf(VISIONOS) + CLIENTS
 
+    @Volatile
+    private var directBlockedAtMs = 0L
+
+    /** Direct googlevideo streams were refused recently: skip them and go straight to the page-driven player. */
+    fun directRecentlyBlocked(): Boolean =
+        directBlockedAtMs != 0L && android.os.SystemClock.elapsedRealtime() - directBlockedAtMs < 30 * 60_000L
+
+    fun markDirectBlocked() {
+        directBlockedAtMs = android.os.SystemClock.elapsedRealtime()
+    }
+
     /** Per-client outcome of the last HLS lookup, shown in the error message ("ANDROID_VR:noHLS IOS:fail"). */
     @Volatile
     var hlsDiag: String = ""

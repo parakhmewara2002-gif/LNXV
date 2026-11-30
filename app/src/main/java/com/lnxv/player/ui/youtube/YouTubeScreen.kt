@@ -124,6 +124,27 @@ fun YouTubeScreen(
     }
 
     fun playVideo(item: YouTubeClient.SearchItem) {
+        if (YouTubeClient.directRecentlyBlocked()) {
+            // Direct streams are refused on this network: hand the watch URL to the player, which drives the page.
+            val watch = "https://www.youtube.com/watch?v=${item.videoId}"
+            session.transientVideo = VideoItem(
+                id = LNXVApplication.TRANSIENT_VIDEO_ID,
+                title = item.title,
+                uri = android.net.Uri.parse(watch),
+                path = watch,
+                durationMs = 0L,
+                sizeBytes = 0L,
+                width = 0,
+                height = 0,
+                mimeType = "video/youtube",
+                dateAddedSec = System.currentTimeMillis() / 1000,
+                folderPath = "YouTube",
+                folderName = "YouTube",
+                youtubeId = item.videoId
+            )
+            session.pendingOpenVideoId.value = LNXVApplication.TRANSIENT_VIDEO_ID
+            return
+        }
         resolvingId = item.videoId
         scope.launch {
             YouTubeClient.resolve(item.videoId, context).onSuccess { stream ->
