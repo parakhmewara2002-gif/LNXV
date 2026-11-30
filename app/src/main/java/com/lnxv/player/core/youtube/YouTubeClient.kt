@@ -107,6 +107,10 @@ object YouTubeClient {
         InnertubeClient("ANDROID", "19.44.38", "3", "Pixel 7", 34)
     )
 
+    /** UA of the client that produced the most recently resolved stream; used for URLs that carry no `c=` parameter. */
+    @Volatile
+    var streamUserAgent: String? = null
+
     /** User-Agent matching the Innertube client that minted a googlevideo URL (its `c=` query parameter). */
     fun userAgentForClientParam(c: String?): String? {
         val client = CLIENTS.firstOrNull { it.name.equals(c, ignoreCase = true) } ?: return null
@@ -322,7 +326,8 @@ object YouTubeClient {
         rawUrlOrId: String,
         context: android.content.Context? = null,
         preferredHeight: Int = 0,
-        clientOffset: Int = 0
+        clientOffset: Int = 0,
+        preferHls: Boolean = false
     ): Result<VideoStream> =
         withContext(Dispatchers.IO) {
             val videoId = if (rawUrlOrId.length == 11 && !rawUrlOrId.contains("/")) rawUrlOrId
@@ -332,6 +337,25 @@ object YouTubeClient {
             }
 
             var reason: String? = null
+            // Direct https/DASH URLs now need a GVS PO token (403 mid-stream or on quality switch without one),
+            // while the HLS manifest of the Android-family clients does not. Used as the retry path.
+            if (preferHls) {
+                for (client in CLIENTS) {
+                    val json = runCatching { requestPlayer(videoId, client) }.getOrNull() ?: continue
+                    if (json.optJSONObject("playabilityStatus")?.optString("status") != "OK") continue
+                    val hls = json.optJSONObject("streamingData")?.optString("hlsManifestUrl").orEmpty()
+                    if (hls.isBlank()) continue
+                    val details = json.optJSONObject("videoDetails")
+                    val title = details?.optString("title")?.takeIf { it.isNotBlank() } ?: "YouTube Video"
+                    val author = details?.optString("author")?.takeIf { it.isNotBlank() } ?: "YouTube"
+                    val durationMs = (details?.optString("lengthSeconds")?.toLongOrNull() ?: 0L) * 1000L
+                    val thumbs = details?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                    val thumb = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url")
+                    android.util.Log.i("LNXVYT", "client=${client.name} using HLS manifest")
+                    streamUserAgent = userAgentFor(client)
+                    return@withContext Result.success(VideoStream(hls, null, title, author, durationMs, 0, 0, thumb))
+                }
+            }
             val off = clientOffset.mod(CLIENTS.size)
             for (client in CLIENTS.drop(off) + CLIENTS.take(off)) {
                 val json = runCatching { requestPlayer(videoId, client) }.getOrNull() ?: continue
@@ -353,6 +377,7 @@ object YouTubeClient {
                     "client=${client.name} video=$videoOk audio=$audioOk muxed=${stream.audioUrl == null}"
                 )
                 if (videoOk && audioOk) {
+                    streamUserAgent = userAgentFor(client)
                     streamCache[videoId] = System.currentTimeMillis() to stream
                     return@withContext Result.success(stream)
                 }
@@ -360,6 +385,7 @@ object YouTubeClient {
                 // Adaptive pair rejected: a muxed 360p file from the same response may still be signed correctly.
                 val muxed = json.optJSONObject("streamingData")?.let { bestMuxed(it) }
                 if (muxed != null && usable(muxed.url)) {
+                    streamUserAgent = userAgentFor(client)
                     val details = json.optJSONObject("videoDetails")
                     val title = details?.optString("title")?.takeIf { it.isNotBlank() } ?: "YouTube Video"
                     val author = details?.optString("author")?.takeIf { it.isNotBlank() } ?: "YouTube"

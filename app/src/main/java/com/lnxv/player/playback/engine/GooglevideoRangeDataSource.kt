@@ -55,16 +55,22 @@ private class GooglevideoRangeDataSource(
         } else {
             dataSpec.position + dataSpec.length
         }
-        chunked = isGooglevideo(dataSpec.uri)
+        val googlevideo = isGooglevideo(dataSpec.uri)
+        val ua = if (googlevideo) {
+            com.lnxv.player.core.youtube.YouTubeClient.userAgentForClientParam(dataSpec.uri.getQueryParameter("c"))
+                ?: com.lnxv.player.core.youtube.YouTubeClient.streamUserAgent
+        } else {
+            null
+        }
+        if (ua != null) delegate.setRequestProperty("User-Agent", ua) else delegate.clearRequestProperty("User-Agent")
+        // HLS manifests/segments (path-style URLs) must not be turned into bounded chunk requests.
+        chunked = googlevideo && dataSpec.uri.path == "/videoplayback"
         active = true
         if (!chunked) {
             chunkEndExclusive = Long.MAX_VALUE
             totalLength = C.LENGTH_UNSET.toLong()
             return delegate.open(dataSpec)
         }
-        com.lnxv.player.core.youtube.YouTubeClient
-            .userAgentForClientParam(dataSpec.uri.getQueryParameter("c"))
-            ?.let { delegate.setRequestProperty("User-Agent", it) }
         totalLength = clenOf(dataSpec.uri)
         return openChunk()
     }

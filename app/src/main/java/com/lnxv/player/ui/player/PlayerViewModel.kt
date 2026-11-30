@@ -248,7 +248,13 @@ class PlayerViewModel(
                     val speed = playerManager.playbackState.value.playbackSpeed
                     val stream = runCatching {
                         com.lnxv.player.core.youtube.YouTubeClient
-                            .resolve(id, getApplication(), preferredHeight = youTubePreferredHeight, clientOffset = youTubeRetryTimes.size)
+                            .resolve(
+                                id,
+                                getApplication(),
+                                preferredHeight = youTubePreferredHeight,
+                                clientOffset = youTubeRetryTimes.size,
+                                preferHls = youTubeRetryTimes.size == 1
+                            )
                     }.getOrNull()?.getOrNull()
                     if (stream != null) {
                         android.util.Log.i("LNXVYT", "stream blocked: retrying with fresh URL (id=$id pos=$pos)")
