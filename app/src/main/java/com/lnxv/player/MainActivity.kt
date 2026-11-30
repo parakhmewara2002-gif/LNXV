@@ -91,7 +91,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         com.lnxv.player.core.design.ScreenshotGuard.attach(this)
         splash.setKeepOnScreenCondition { prefsState.value == null }
         splash.setOnExitAnimationListener { splashScreenView ->
-            val iconView = splashScreenView.iconView
+            // iconView is declared non-null but the platform returns null on some devices (NPE on TECNO / Android 13).
+            val iconView = runCatching { splashScreenView.iconView }.getOrNull()
             val targetView = iconView ?: splashScreenView.view
             val scaleX = android.animation.ObjectAnimator.ofFloat(targetView, android.view.View.SCALE_X, 1f, 1.25f, 0.8f, 0f)
             val scaleY = android.animation.ObjectAnimator.ofFloat(targetView, android.view.View.SCALE_Y, 1f, 1.25f, 0.8f, 0f)
