@@ -92,7 +92,11 @@ object YouTubeClient {
         val version: String,
         val headerId: String,
         val deviceModel: String? = null,
-        val androidSdk: Int? = null
+        val androidSdk: Int? = null,
+        val deviceMake: String? = null,
+        val osName: String? = null,
+        val osVersion: String? = null,
+        val userAgent: String? = null
     )
 
     /**
@@ -107,6 +111,25 @@ object YouTubeClient {
         InnertubeClient("ANDROID", "19.44.38", "3", "Pixel 7", 34)
     )
 
+    /**
+     * VISIONOS is yt-dlp's default JS-less client: its googlevideo URLs need neither a PO token nor the JS player
+     * (every Android/iOS client now answers 403 / LOGIN_REQUIRED without one). Used for stream resolving only;
+     * search and channel browsing keep [CLIENTS].first().
+     */
+    private val VISIONOS = InnertubeClient(
+        name = "VISIONOS",
+        version = "1.02",
+        headerId = "101",
+        deviceModel = "RealityDevice17,1",
+        deviceMake = "Apple",
+        osName = "visionOS",
+        osVersion = "26.5.23O471",
+        userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) " +
+            "Version/26.0 Safari/605.1.15"
+    )
+
+    private val STREAM_CLIENTS = listOf(VISIONOS) + CLIENTS
+
     /** Per-client outcome of the last HLS lookup, shown in the error message ("ANDROID_VR:noHLS IOS:fail"). */
     @Volatile
     var hlsDiag: String = ""
@@ -117,11 +140,11 @@ object YouTubeClient {
 
     /** User-Agent matching the Innertube client that minted a googlevideo URL (its `c=` query parameter). */
     fun userAgentForClientParam(c: String?): String? {
-        val client = CLIENTS.firstOrNull { it.name.equals(c, ignoreCase = true) } ?: return null
+        val client = STREAM_CLIENTS.firstOrNull { it.name.equals(c, ignoreCase = true) } ?: return null
         return userAgentFor(client)
     }
 
-    private fun userAgentFor(c: InnertubeClient): String = when (c.name) {
+    private fun userAgentFor(c: InnertubeClient): String = c.userAgent ?: when (c.name) {
         "ANDROID_VR" ->
             "com.google.android.apps.youtube.vr.oculus/${c.version} (Linux; U; Android 12; en_US; Quest 3 Build/SQ3A.220605.009.A1) gzip"
         "IOS" -> "com.google.ios.youtube/${c.version} (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)"
@@ -152,6 +175,9 @@ object YouTubeClient {
                     put("clientName", client.name)
                     put("clientVersion", client.version)
                     client.deviceModel?.let { put("deviceModel", it) }
+                    client.deviceMake?.let { put("deviceMake", it) }
+                    client.osName?.let { put("osName", it) }
+                    client.osVersion?.let { put("osVersion", it) }
                     client.androidSdk?.let {
                         put("androidSdkVersion", it)
                         put("osName", "Android")
@@ -345,7 +371,7 @@ object YouTubeClient {
             // while the HLS manifest of the Android-family clients does not. Used as the retry path.
             if (preferHls) {
                 hlsDiag = ""
-                for (client in CLIENTS) {
+                for (client in STREAM_CLIENTS) {
                     val json = runCatching { requestPlayer(videoId, client) }.getOrNull()
                     if (json == null) { hlsDiag += "${client.name}:noResp "; continue }
                     val status = json.optJSONObject("playabilityStatus")?.optString("status")
@@ -363,8 +389,8 @@ object YouTubeClient {
                     return@withContext Result.success(VideoStream(hls, null, title, author, durationMs, 0, 0, thumb))
                 }
             }
-            val off = clientOffset.mod(CLIENTS.size)
-            for (client in CLIENTS.drop(off) + CLIENTS.take(off)) {
+            val off = clientOffset.mod(STREAM_CLIENTS.size)
+            for (client in STREAM_CLIENTS.drop(off) + STREAM_CLIENTS.take(off)) {
                 val json = runCatching { requestPlayer(videoId, client) }.getOrNull() ?: continue
                 val playability = json.optJSONObject("playabilityStatus")
                 val status = playability?.optString("status")
