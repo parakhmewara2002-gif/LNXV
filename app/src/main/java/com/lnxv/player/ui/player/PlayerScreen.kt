@@ -314,11 +314,13 @@ fun PlayerScreen(
     val keyFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { runCatching { keyFocus.requestFocus() } }
     // True while the route hosts YouTube's own web player: native gestures/controls must stay out of the way.
-    val inYouTubeWeb = uiState.youtubeWebVideoId != null || uiState.currentVideo?.let { v ->
+    // Once the page's <video> is ready, LNXV's own controls drive it (YouTubeWebBridge) and the page chrome is hidden.
+    val webBridgeActive by viewModel.webBridge.active.collectAsState()
+    val inYouTubeWeb = (uiState.youtubeWebVideoId != null || uiState.currentVideo?.let { v ->
         v.mimeType == "video/youtube" ||
             com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(v.path) ||
             com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(v.uri.toString())
-    } == true
+    } == true) && !(uiState.youtubeWebVideoId != null && webBridgeActive)
     Box(
         modifier = Modifier
             // No sharedBounds on the full-screen player: the video surface is a SurfaceView, and Compose cannot clip
@@ -350,6 +352,9 @@ fun PlayerScreen(
                     ?: com.lnxv.player.core.youtube.YouTubeClient.extractVideoId(curVideo.path.ifEmpty { curVideo.uri.toString() }) ?: ""
                 // Hosts the page's fullscreen view (YouTube's own fullscreen API goes through WebChromeClient).
                 val fullscreenHost = remember { FrameLayout(context) }
+                androidx.compose.runtime.DisposableEffect(Unit) {
+                    onDispose { viewModel.webBridge.detach() }
+                }
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -362,6 +367,7 @@ fun PlayerScreen(
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
+                            viewModel.webBridge.attach(this)
                             settings.userAgentString = "Mozilla/5.0 (Linux; Android 11; TECNO CG7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
                             setBackgroundColor(android.graphics.Color.BLACK)
                             webChromeClient = object : android.webkit.WebChromeClient() {
@@ -393,6 +399,7 @@ fun PlayerScreen(
                                 }
 
                                 override fun onPageFinished(view: android.webkit.WebView, url: String) {
+                                    viewModel.webBridge.install()
                                     // Mobile watch page: lift the mute autoplay lands with, and trim the page chrome
                                     // (masthead, comments, related rail) so what is left reads as a player.
                                     view.evaluateJavascript(

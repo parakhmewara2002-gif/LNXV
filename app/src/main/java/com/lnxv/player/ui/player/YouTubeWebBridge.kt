@@ -1,0 +1,210 @@
+package com.lnxv.player.ui.player
+
+import android.os.Handler
+import android.os.Looper
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+
+/** What the YouTube page's `<video>` element currently reports. */
+data class WebVideoState(
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val bufferedMs: Long = 0L,
+    val speed: Float = 1f,
+    val isBuffering: Boolean = false,
+    val isEnded: Boolean = false
+)
+
+/**
+ * Lets LNXV's own controls drive YouTube's mobile watch page when direct streams are refused (every Innertube client
+ * now answers 403 / LOGIN_REQUIRED without a PO token, but the page itself plays).
+ *
+ * A small script inside the page reports the `<video>` element's state to [onState] and, once the video is ready,
+ * stretches that element over the whole page and hides everything else, so the WebView shows only the picture.
+ * The native overlay (play/pause, seek bar, speed, quality, gestures) then calls the commands below, which run
+ * JavaScript on the same element. If the page never produces a video (consent wall, sign-in check) [active] stays
+ * false and the page remains usable as before.
+ */
+class YouTubeWebBridge {
+    private val main = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var webView: WebView? = null
+
+    private val _active = MutableStateFlow(false)
+    val active: StateFlow<Boolean> = _active.asStateFlow()
+
+    private val _state = MutableStateFlow(WebVideoState())
+    val state: StateFlow<WebVideoState> = _state.asStateFlow()
+
+    /** (available quality names as YouTube spells them, e.g. "hd720"; currently selected one). */
+    private val _qualities = MutableStateFlow<Pair<List<String>, String>>(emptyList<String>() to "")
+    val qualities: StateFlow<Pair<List<String>, String>> = _qualities.asStateFlow()
+
+    @Volatile
+    private var startAtMs = 0L
+
+    @Volatile
+    private var startApplied = false
+
+    @Volatile
+    private var savedSpeed: Float? = null
+
+    fun attach(view: WebView) {
+        webView = view
+        view.addJavascriptInterface(this, "LNXVBridge")
+    }
+
+    fun detach() {
+        webView = null
+        _active.value = false
+    }
+
+    /** New page for a new video / fallback: forget old state, resume at [startAt] once the video is ready. */
+    fun reset(startAt: Long) {
+        startAtMs = startAt
+        startApplied = false
+        savedSpeed = null
+        _active.value = false
+        _state.value = WebVideoState()
+        _qualities.value = emptyList<String>() to ""
+    }
+
+    /** Injects the reporting script; safe to call on every page load (the script guards itself). */
+    fun install() = run(DRIVER_JS)
+
+    fun play() = run("var v=document.querySelector('video');if(v)v.play();")
+
+    fun pause() = run("var v=document.querySelector('video');if(v)v.pause();")
+
+    fun togglePlay() = run("var v=document.querySelector('video');if(v){if(v.paused)v.play();else v.pause();}")
+
+    fun seekTo(ms: Long) {
+        val s = (ms.coerceAtLeast(0L) / 1000.0)
+        run("var v=document.querySelector('video');if(v)v.currentTime=$s;")
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val d = deltaMs / 1000.0
+        run(
+            "var v=document.querySelector('video');if(v){var t=v.currentTime+($d);" +
+                "var m=isFinite(v.duration)?v.duration:t;v.currentTime=Math.max(0,Math.min(m,t));}"
+        )
+    }
+
+    fun setSpeed(speed: Float) = run("var v=document.querySelector('video');if(v)v.playbackRate=${speed.coerceIn(0.25f, 4f)};")
+
+    fun startSpeedPreview(speed: Float) {
+        if (savedSpeed == null) {
+            savedSpeed = _state.value.speed
+            setSpeed(speed)
+        }
+    }
+
+    fun stopSpeedPreview() {
+        savedSpeed?.let { setSpeed(it) }
+        savedSpeed = null
+    }
+
+    /** [name] is YouTube's own spelling ("hd1080", "large", ...); anything else is ignored. */
+    fun setQuality(name: String) {
+        if (!name.matches(Regex("[a-z0-9]{3,12}"))) return
+        run(
+            "var p=document.getElementById('movie_player');" +
+                "if(p&&p.setPlaybackQualityRange){p.setPlaybackQualityRange('$name','$name');}" +
+                "if(p&&p.setPlaybackQuality){p.setPlaybackQuality('$name');}"
+        )
+    }
+
+    @JavascriptInterface
+    fun onState(json: String) {
+        val o = runCatching { JSONObject(json) }.getOrNull() ?: return
+        val applied = o.optBoolean("a")
+        if (applied && !startApplied) {
+            startApplied = true
+            if (startAtMs > 2000L) seekTo(startAtMs)
+        }
+        _state.value = WebVideoState(
+            isPlaying = o.optBoolean("p"),
+            positionMs = o.optLong("t"),
+            durationMs = o.optLong("d"),
+            bufferedMs = o.optLong("b"),
+            speed = o.optDouble("r", 1.0).toFloat(),
+            isBuffering = o.optBoolean("w"),
+            isEnded = o.optBoolean("e")
+        )
+        if (applied != _active.value) _active.value = applied
+    }
+
+    @JavascriptInterface
+    fun onQualities(json: String) {
+        val o = runCatching { JSONObject(json) }.getOrNull() ?: return
+        val arr = o.optJSONArray("l") ?: return
+        val levels = (0 until arr.length()).map { arr.optString(it) }.filter { heightOf(it) != null }
+        _qualities.value = levels to o.optString("c")
+    }
+
+    private fun run(js: String) {
+        main.post { webView?.evaluateJavascript("(function(){$js})();", null) }
+    }
+
+    companion object {
+        /** Height in pixels for YouTube's quality names; null for names that are not a fixed resolution. */
+        fun heightOf(name: String): Int? = when (name) {
+            "highres" -> 4320
+            "hd2880" -> 2880
+            "hd2160" -> 2160
+            "hd1440" -> 1440
+            "hd1080" -> 1080
+            "hd720" -> 720
+            "large" -> 480
+            "medium" -> 360
+            "small" -> 240
+            "tiny" -> 144
+            else -> null
+        }
+
+        private val DRIVER_JS = """
+            if(window.__lnxv)return;window.__lnxv=1;
+            var applied=false,n=0;
+            function V(){return document.querySelector('video');}
+            function layout(el){
+              if(!document.getElementById('lnxv-style')){
+                var s=document.createElement('style');s.id='lnxv-style';
+                s.textContent='html,body{background:#000!important;overflow:hidden!important}'+
+                  'body{visibility:hidden!important}'+
+                  'video{visibility:visible!important;position:fixed!important;top:0!important;left:0!important;'+
+                  'width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;'+
+                  'object-fit:contain!important;z-index:2147483647!important;background:#000!important;'+
+                  'transform:none!important}';
+                (document.head||document.documentElement).appendChild(s);
+              }
+              for(var e=el.parentElement;e&&e!==document.documentElement;e=e.parentElement){
+                var st=e.style;
+                st.setProperty('transform','none','important');st.setProperty('contain','none','important');
+                st.setProperty('filter','none','important');st.setProperty('will-change','auto','important');
+                st.setProperty('overflow','visible','important');st.setProperty('clip-path','none','important');
+              }
+            }
+            setInterval(function(){
+              var el=V();if(!el)return;
+              var d=el.duration,fin=isFinite(d)&&d>0;
+              if(!applied&&el.readyState>=1&&fin){applied=true;el.muted=false;}
+              if(applied&&n%4==0)layout(el);
+              var b=0;try{if(el.buffered.length)b=el.buffered.end(el.buffered.length-1);}catch(x){}
+              try{LNXVBridge.onState(JSON.stringify({a:applied,p:!el.paused&&!el.ended,
+                t:Math.round(el.currentTime*1000),d:fin?Math.round(d*1000):0,b:Math.round(b*1000),
+                r:el.playbackRate,w:(el.readyState<3&&!el.paused),e:el.ended}));}catch(x){}
+              if(n%8==0){var p=document.getElementById('movie_player');
+                if(p&&p.getAvailableQualityLevels){try{LNXVBridge.onQualities(JSON.stringify(
+                  {l:p.getAvailableQualityLevels(),c:p.getPlaybackQuality()}));}catch(x){}}}
+              n++;
+            },250);
+        """.trimIndent()
+    }
+}

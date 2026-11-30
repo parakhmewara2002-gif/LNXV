@@ -17,6 +17,7 @@ import com.lnxv.player.core.model.VideoItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -84,8 +85,56 @@ class PlayerViewModel(
         initialValue = UserPreferences()
     )
 
-    val playbackState: StateFlow<PlaybackState> = playerManager.playbackState
-    val positionMs: StateFlow<Long> = playerManager.positionMs
+    /** Drives YouTube's web page from LNXV's own controls when direct streams are refused (see YouTubeWebBridge). */
+    val webBridge = YouTubeWebBridge()
+
+    val playbackState: StateFlow<PlaybackState> =
+        combine(playerManager.playbackState, webBridge.state, webBridge.active) { pm, web, active ->
+            if (!active) {
+                pm
+            } else {
+                pm.copy(
+                    isPlaying = web.isPlaying,
+                    currentPositionMs = web.positionMs,
+                    durationMs = web.durationMs,
+                    bufferedPositionMs = web.bufferedMs,
+                    playbackSpeed = web.speed,
+                    isBuffering = web.isBuffering,
+                    isEnded = web.isEnded,
+                    isSeekable = true
+                )
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, playerManager.playbackState.value)
+    val positionMs: StateFlow<Long> =
+        combine(playerManager.positionMs, webBridge.state, webBridge.active) { pos, web, active ->
+            if (active) web.positionMs else pos
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, playerManager.positionMs.value)
+
+    init {
+        // The page's own quality levels feed the normal quality menu while the web player is bridged.
+        viewModelScope.launch {
+            combine(webBridge.qualities, webBridge.active) { q, a -> q to a }.collect { (q, active) ->
+                if (!active) return@collect
+                val (levels, current) = q
+                playerManager.setVideoQualityOverrides(
+                    levels.mapNotNull { name ->
+                        YouTubeWebBridge.heightOf(name)?.let { h ->
+                            com.lnxv.player.core.model.VideoQualityInfo(
+                                id = "ytweb_$name",
+                                width = h * 16 / 9,
+                                height = h,
+                                bitrate = 0,
+                                frameRate = 0f,
+                                label = "${h}p",
+                                isSelected = name == current,
+                                isAuto = false
+                            )
+                        }
+                    }
+                )
+            }
+        }
+    }
     val audioTracks: StateFlow<List<AudioTrackInfo>> = playerManager.audioTracks
     val videoQualities: StateFlow<List<com.lnxv.player.core.model.VideoQualityInfo>> = playerManager.videoQualities
     val subtitleTracks: StateFlow<List<SubtitleTrackInfo>> = playerManager.subtitleTracks
@@ -280,7 +329,10 @@ class PlayerViewModel(
                     clip.setPrimaryClip(android.content.ClipData.newPlainText("LNXV YouTube error", info))
                     android.widget.Toast.makeText(app, "YouTube stream error (copied): $info", android.widget.Toast.LENGTH_LONG).show()
                 }
-                if (id != null) _uiState.value = _uiState.value.copy(youtubeWebVideoId = id)
+                if (id != null) {
+                    webBridge.reset(playerManager.positionMs.value)
+                    _uiState.value = _uiState.value.copy(youtubeWebVideoId = id)
+                }
             }
         }
         // Auto-play next: when the current item ends, advance the queue (repeat-one is handled by ExoPlayer itself).
@@ -395,6 +447,7 @@ class PlayerViewModel(
 
     private suspend fun startPlayback(video: VideoItem, positionMs: Long, speed: Float) {
         _uiState.value = _uiState.value.copy(youtubeWebVideoId = null)
+        webBridge.reset(0L)
         youTubeVideoId = video.youtubeId
         val isYouTubeWeb = video.mimeType == "video/youtube" ||
             com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(video.path) ||
@@ -427,7 +480,10 @@ class PlayerViewModel(
             }
             // Last resort: PlayerScreen hosts the mobile watch page; controls stay native around it.
             playerManager.pause()
-            if (id != null) _uiState.value = _uiState.value.copy(youtubeWebVideoId = id)
+            if (id != null) {
+                webBridge.reset(0L)
+                _uiState.value = _uiState.value.copy(youtubeWebVideoId = id)
+            }
             refreshOutputRoute()
             return
         }
@@ -583,14 +639,15 @@ class PlayerViewModel(
         playerManager.prepareAndPlay(uri, title = title)
     }
 
-    fun togglePlayPause() = playerManager.togglePlayPause()
+    fun togglePlayPause() = if (webBridge.active.value) webBridge.togglePlay() else playerManager.togglePlayPause()
 
-    fun seekTo(positionMs: Long) = playerManager.seekTo(positionMs)
+    fun seekTo(positionMs: Long) = if (webBridge.active.value) webBridge.seekTo(positionMs) else playerManager.seekTo(positionMs)
 
-    fun seekRelative(deltaMs: Long) = playerManager.seekRelative(deltaMs)
+    fun seekRelative(deltaMs: Long) =
+        if (webBridge.active.value) webBridge.seekBy(deltaMs) else playerManager.seekRelative(deltaMs)
 
     fun setPlaybackSpeed(speed: Float) {
-        playerManager.setPlaybackSpeed(speed)
+        if (webBridge.active.value) webBridge.setSpeed(speed) else playerManager.setPlaybackSpeed(speed)
         if (userPrefs.value.rememberSpeed) {
             viewModelScope.launch { dataStore.updateLastSpeed(speed) }
         }
@@ -600,9 +657,9 @@ class PlayerViewModel(
         }
     }
 
-    fun startSpeedPreview() = playerManager.startSpeedPreview(2.0f)
+    fun startSpeedPreview() = if (webBridge.active.value) webBridge.startSpeedPreview(2.0f) else playerManager.startSpeedPreview(2.0f)
 
-    fun stopSpeedPreview() = playerManager.stopSpeedPreview()
+    fun stopSpeedPreview() = if (webBridge.active.value) webBridge.stopSpeedPreview() else playerManager.stopSpeedPreview()
 
     fun setAspectRatio(mode: AspectRatioMode) = playerManager.setAspectRatio(mode)
 
@@ -640,6 +697,10 @@ class PlayerViewModel(
     fun cancelSleepTimer() = playerManager.cancelSleepTimer()
 
     fun selectVideoQuality(quality: com.lnxv.player.core.model.VideoQualityInfo) {
+        if (quality.id.startsWith("ytweb_")) {
+            webBridge.setQuality(quality.id.removePrefix("ytweb_"))
+            return
+        }
         // YouTube hands out one format per playback, so a "quality change" is a re-resolve at that height.
         val id = youTubeVideoId
         if (id == null || quality.isAuto) {
