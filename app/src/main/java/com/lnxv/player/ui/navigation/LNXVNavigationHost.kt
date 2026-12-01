@@ -1,5 +1,7 @@
 package com.lnxv.player.ui.navigation
 
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.background
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.runtime.Composable
@@ -68,6 +70,9 @@ fun LNXVNavigationHost(navController: NavHostController) {
     ) {
     NavHost(
         navController = navController,
+        // Solid theme colour behind every destination: during push/pop the faded/dimmed screen must reveal the
+        // theme background, never the window's black.
+        modifier = Modifier.background(com.lnxv.player.core.design.LocalLNXVColors.current.background),
         startDestination = Screen.Home.route,
         // iOS-style push/pop: new screen slides in from the right while the old one shifts ~30% left and dims;
         // back reverses. Routes to/from the player fade and scale instead.
