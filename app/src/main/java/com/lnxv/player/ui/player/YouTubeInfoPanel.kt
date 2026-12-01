@@ -151,10 +151,12 @@ private fun CommentsTab(video: VideoItem) {
         InfoText("Comments are only available for YouTube videos.")
         return
     }
-    if (apiKey.isBlank()) {
+    var askKey by remember { mutableStateOf(false) }
+    if (askKey) {
         KeySetup { key ->
             prefs.edit().putString(YT_KEY, key.trim()).apply()
             apiKey = key.trim()
+            askKey = false
         }
         return
     }
@@ -174,7 +176,14 @@ private fun CommentsTab(video: VideoItem) {
     }
 
     when {
-        error != null -> InfoText(error ?: "")
+        error != null -> {
+            InfoText(error ?: "")
+            Text(
+                "Try with my own API key",
+                color = NeonCyan, fontSize = 13.sp,
+                modifier = Modifier.clickable { askKey = true }.padding(vertical = 6.dp)
+            )
+        }
         loading && items.isEmpty() -> Loading()
         items.isEmpty() -> InfoText("No comments yet.")
         else -> items.forEach { CommentRow(it) }
@@ -201,15 +210,17 @@ private fun CommentsTab(video: VideoItem) {
         Loading()
     }
     Spacer(modifier = Modifier.height(10.dp))
-    Text(
-        "Change API key",
-        color = Muted,
-        fontSize = 12.sp,
-        modifier = Modifier.clickable {
-            prefs.edit().remove(YT_KEY).apply()
-            apiKey = ""
-        }.padding(vertical = 6.dp)
-    )
+    if (apiKey.isNotBlank()) {
+        Text(
+            "Stop using my API key",
+            color = Muted,
+            fontSize = 12.sp,
+            modifier = Modifier.clickable {
+                prefs.edit().remove(YT_KEY).apply()
+                apiKey = ""
+            }.padding(vertical = 6.dp)
+        )
+    }
     Text(
         "Posting a comment needs a Google sign-in and is not available yet.",
         color = Muted, fontSize = 12.sp
@@ -245,10 +256,11 @@ private fun CommentRow(c: YouTubeClient.Comment) {
 @Composable
 private fun KeySetup(onSave: (String) -> Unit) {
     var draft by remember { mutableStateOf("") }
-    Text("Comments need a free YouTube API key", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    Text("Use your own YouTube API key (optional)", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     Spacer(modifier = Modifier.height(6.dp))
     Text(
-        "1. Open console.cloud.google.com and create a project.\n" +
+        "Comments normally load without a key. If YouTube refuses them on this network, a free key can be used instead:\n" +
+            "1. Open console.cloud.google.com and create a project.\n" +
             "2. Enable \"YouTube Data API v3\".\n" +
             "3. Credentials \u2192 Create credentials \u2192 API key, copy it and paste it below.\n" +
             "No Google account is needed inside LNXV; the key is only stored on this phone.",

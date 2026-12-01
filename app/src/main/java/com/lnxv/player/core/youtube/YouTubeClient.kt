@@ -134,7 +134,7 @@ object YouTubeClient {
         val author: String,
         val avatarUrl: String?,
         val text: String,
-        val likes: Long,
+        val likes: String,
         val published: String,
         val replies: Int
     )
@@ -145,7 +145,10 @@ object YouTubeClient {
      * Top-level comments through the official YouTube Data API v3 (`commentThreads.list`). Works without a Google
      * account but needs a free API key (Google Cloud -> YouTube Data API v3 -> API key).
      */
-    suspend fun comments(videoId: String, apiKey: String, pageToken: String? = null): Result<CommentPage> =
+    suspend fun comments(videoId: String, apiKey: String?, pageToken: String? = null): Result<CommentPage> =
+        if (apiKey.isNullOrBlank()) commentsWithoutKey(videoId, pageToken) else commentsWithKey(videoId, apiKey, pageToken)
+
+    private suspend fun commentsWithKey(videoId: String, apiKey: String, pageToken: String?): Result<CommentPage> =
         withContext(Dispatchers.IO) {
             try {
                 val url = "https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&maxResults=30&order=relevance" +
@@ -181,7 +184,7 @@ object YouTubeClient {
                         author = c.optString("authorDisplayName"),
                         avatarUrl = c.optString("authorProfileImageUrl").takeIf { it.isNotBlank() },
                         text = c.optString("textDisplay"),
-                        likes = c.optLong("likeCount"),
+                        likes = c.optLong("likeCount").toString(),
                         published = c.optString("publishedAt").take(10),
                         replies = thread.optInt("totalReplyCount")
                     )
@@ -189,6 +192,149 @@ object YouTubeClient {
                 Result.success(CommentPage(list, json.optString("nextPageToken").takeIf { it.isNotBlank() }))
             } catch (e: Exception) {
                 Result.failure(e)
+            }
+        }
+
+    // ---- Comments without an API key: the same `next` endpoint YouTube's own web page uses ----------------------
+
+    private const val WEB_CLIENT_VERSION = "2.20260708.00.00"
+
+    private fun webContext(): JSONObject = JSONObject().put(
+        "client",
+        JSONObject().put("clientName", "WEB").put("clientVersion", WEB_CLIENT_VERSION).put("hl", "en").put("gl", "US")
+    )
+
+    private fun postNext(body: JSONObject): JSONObject {
+        val conn = (URL("https://www.youtube.com/youtubei/v1/next?prettyPrint=false").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 8000
+            readTimeout = 15000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("User-Agent", BROWSER_UA)
+            setRequestProperty("X-YouTube-Client-Name", "1")
+            setRequestProperty("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+            setRequestProperty("Origin", "https://www.youtube.com")
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+        }
+        conn.outputStream.use { it.write(body.toString().toByteArray()) }
+        val code = conn.responseCode
+        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code !in 200..299) throw Exception("YouTube answered HTTP $code")
+        return JSONObject(text)
+    }
+
+    /** First `continuationCommand.token` found anywhere below [node]. */
+    private fun firstContinuationToken(node: Any?): String? {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("continuationCommand")?.optString("token")?.takeIf { it.isNotBlank() }?.let { return it }
+                val keys = node.keys()
+                while (keys.hasNext()) firstContinuationToken(node.opt(keys.next()))?.let { return it }
+            }
+            is org.json.JSONArray -> for (i in 0 until node.length()) firstContinuationToken(node.opt(i))?.let { return it }
+        }
+        return null
+    }
+
+    /** Finds the object that marks the comment section (any of the layouts YouTube has used) and returns its token. */
+    private fun findCommentsToken(node: Any?): String? {
+        when (node) {
+            is JSONObject -> {
+                if (node.optString("sectionIdentifier") == "comment-item-section" ||
+                    node.optString("panelIdentifier") == "engagement-panel-comments-section"
+                ) {
+                    firstContinuationToken(node)?.let { return it }
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) findCommentsToken(node.opt(keys.next()))?.let { return it }
+            }
+            is org.json.JSONArray -> for (i in 0 until node.length()) findCommentsToken(node.opt(i))?.let { return it }
+        }
+        return null
+    }
+
+    private fun textOf(o: JSONObject?): String {
+        if (o == null) return ""
+        o.optString("simpleText").takeIf { it.isNotEmpty() }?.let { return it }
+        val runs = o.optJSONArray("runs") ?: return ""
+        return (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.optString("text").orEmpty() }
+    }
+
+    private fun digitsToInt(s: String?): Int = s?.filter { it.isDigit() }?.toIntOrNull() ?: 0
+
+    private fun parseCommentsResponse(root: JSONObject): CommentPage {
+        val payloads = HashMap<String, JSONObject>()
+        root.optJSONObject("frameworkUpdates")?.optJSONObject("entityBatchUpdate")?.optJSONArray("mutations")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val p = m.optJSONObject("payload")?.optJSONObject("commentEntityPayload") ?: continue
+                payloads[m.optString("entityKey")] = p
+            }
+        }
+        val out = ArrayList<Comment>()
+        var next: String? = null
+        val endpoints = root.optJSONArray("onResponseReceivedEndpoints") ?: org.json.JSONArray()
+        for (e in 0 until endpoints.length()) {
+            val ep = endpoints.optJSONObject(e) ?: continue
+            val items = (ep.optJSONObject("reloadContinuationItemsCommand") ?: ep.optJSONObject("appendContinuationItemsAction"))
+                ?.optJSONArray("continuationItems") ?: continue
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                item.optJSONObject("continuationItemRenderer")?.let { r -> firstContinuationToken(r)?.let { next = it } }
+                val thread = item.optJSONObject("commentThreadRenderer") ?: continue
+                // Old layout: everything inside commentRenderer.
+                val cr = thread.optJSONObject("comment")?.optJSONObject("commentRenderer")
+                if (cr != null) {
+                    val thumbs = cr.optJSONObject("authorThumbnail")?.optJSONArray("thumbnails")
+                    out += Comment(
+                        author = textOf(cr.optJSONObject("authorText")),
+                        avatarUrl = thumbs?.optJSONObject(thumbs.length() - 1)?.optString("url"),
+                        text = textOf(cr.optJSONObject("contentText")),
+                        likes = textOf(cr.optJSONObject("voteCount")).ifEmpty { cr.optString("likeCount") },
+                        published = textOf(cr.optJSONObject("publishedTimeText")),
+                        replies = cr.optInt("replyCount")
+                    )
+                    continue
+                }
+                // New layout: a view model that points (commentKey) at a mutation with the real payload.
+                val vm = thread.optJSONObject("commentViewModel")
+                val key = vm?.optString("commentKey").takeUnless { it.isNullOrEmpty() }
+                    ?: vm?.optJSONObject("commentViewModel")?.optString("commentKey").orEmpty()
+                val p = payloads[key] ?: continue
+                val props = p.optJSONObject("properties")
+                val author = p.optJSONObject("author")
+                val toolbar = p.optJSONObject("toolbar")
+                out += Comment(
+                    author = author?.optString("displayName").orEmpty(),
+                    avatarUrl = author?.optString("avatarThumbnailUrl")?.takeIf { it.isNotBlank() }
+                        ?: p.optJSONObject("avatar")?.optJSONObject("image")?.optJSONArray("sources")?.optJSONObject(0)?.optString("url"),
+                    text = props?.optJSONObject("content")?.optString("content").orEmpty(),
+                    likes = toolbar?.optString("likeCountNotliked").orEmpty(),
+                    published = props?.optString("publishedTime").orEmpty(),
+                    replies = digitsToInt(toolbar?.optString("replyCount"))
+                )
+            }
+        }
+        return CommentPage(out, next)
+    }
+
+    private suspend fun commentsWithoutKey(videoId: String, continuation: String?): Result<CommentPage> =
+        withContext(Dispatchers.IO) {
+            try {
+                var token = continuation
+                if (token == null) {
+                    val watch = postNext(JSONObject().put("context", webContext()).put("videoId", videoId))
+                    if (watch.toString().contains("Comments are turned off")) {
+                        return@withContext Result.failure(Exception("Comments are turned off for this video"))
+                    }
+                    token = findCommentsToken(watch)
+                        ?: return@withContext Result.failure(Exception("YouTube did not return a comment section for this video"))
+                }
+                val page = parseCommentsResponse(postNext(JSONObject().put("context", webContext()).put("continuation", token)))
+                Result.success(page)
+            } catch (e: Exception) {
+                Result.failure(Exception(e.message ?: "Could not load comments"))
             }
         }
 
