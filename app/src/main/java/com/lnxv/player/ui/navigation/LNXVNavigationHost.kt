@@ -58,12 +58,12 @@ fun LNXVNavigationHost(navController: NavHostController) {
     }
     val reduce = com.lnxv.player.core.design.LocalReduceMotion.current ||
         com.lnxv.player.core.design.LocalReduceEffects.current
-    // Interruptible springs instead of 380 ms tweens: if the user swipes back mid-transition the movement continues
-    // from the current velocity instead of restarting. Reduce-motion collapses every transition to a snap.
+    // Short fixed-length tweens with a smooth decelerating curve. Springs have a long tail that keeps the (blur/glass
+    // heavy) screens animating for ~600 ms, and fading a whole screen forces an offscreen layer every frame, which
+    // is what made push/pop stutter. Slides are plain translations (cheap); only player routes fade.
+    val smooth = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
     val slideSpec = if (reduce) androidx.compose.animation.core.snap<androidx.compose.ui.unit.IntOffset>()
-        else androidx.compose.animation.core.spring(dampingRatio = 0.92f, stiffness = 420f)
-    val fadeSpec = if (reduce) androidx.compose.animation.core.snap<Float>()
-        else androidx.compose.animation.core.spring(dampingRatio = 0.92f, stiffness = 420f)
+        else androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(320, easing = smooth)
     SharedTransitionLayout {
     androidx.compose.runtime.CompositionLocalProvider(
         com.lnxv.player.core.design.LocalSharedTransitionScope provides this
@@ -80,30 +80,29 @@ fun LNXVNavigationHost(navController: NavHostController) {
             when {
                 reduce -> androidx.compose.animation.EnterTransition.None
                 isPlayerEntry(targetState) ->
-                    fadeIn(tween(180)) + scaleIn(fadeSpec, initialScale = 0.94f)
-                else -> slideInHorizontally(slideSpec) { it } + fadeIn(fadeSpec)
+                    fadeIn(tween(180)) + scaleIn(tween(240, easing = smooth), initialScale = 0.96f)
+                else -> slideInHorizontally(slideSpec) { it }
             }
         },
         exitTransition = {
             when {
                 reduce -> androidx.compose.animation.ExitTransition.None
                 isPlayerEntry(targetState) -> fadeOut(tween(140))
-                else -> slideOutHorizontally(slideSpec) { -(it * 0.30f).toInt() } +
-                    fadeOut(tween(200), targetAlpha = 0.65f)
+                else -> slideOutHorizontally(slideSpec) { -(it * 0.30f).toInt() }
             }
         },
         popEnterTransition = {
             when {
                 reduce -> androidx.compose.animation.EnterTransition.None
                 isPlayerEntry(initialState) -> fadeIn(tween(160))
-                else -> slideInHorizontally(slideSpec) { -(it * 0.30f).toInt() } +
-                    fadeIn(tween(200), initialAlpha = 0.65f)
+                else -> slideInHorizontally(slideSpec) { -(it * 0.30f).toInt() }
             }
         },
         popExitTransition = {
             when {
                 reduce -> androidx.compose.animation.ExitTransition.None
-                isPlayerEntry(initialState) -> fadeOut(tween(140)) + scaleOut(fadeSpec, targetScale = 0.94f)
+                isPlayerEntry(initialState) ->
+                    fadeOut(tween(140)) + scaleOut(tween(200, easing = smooth), targetScale = 0.96f)
                 else -> slideOutHorizontally(slideSpec) { it }
             }
         }
