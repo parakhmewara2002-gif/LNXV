@@ -1,6 +1,7 @@
 package com.lnxv.player.ui.player
 
 import android.content.Context
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -213,6 +214,18 @@ private fun AboutView(h: YouTubeClient.ChannelHeader) {
 }
 
 @Composable
+private fun LoadMoreButton(loading: Boolean, onClick: () -> Unit) {
+    Spacer(modifier = Modifier.height(6.dp))
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.10f))
+            .clickable(enabled = !loading, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) { Text(if (loading) "Loading\u2026" else "Load more", color = NeonCyan, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+}
+
+@Composable
 private fun TabContentView(
     channelId: String,
     channelName: String,
@@ -220,27 +233,44 @@ private fun TabContentView(
     onPlay: (YouTubeClient.SearchItem) -> Unit,
     onOpenPlaylist: (YouTubeClient.PlaylistItem) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var loading by remember(channelId, tab.params) { mutableStateOf(true) }
+    var loadingMore by remember(channelId, tab.params) { mutableStateOf(false) }
     var error by remember(channelId, tab.params) { mutableStateOf<String?>(null) }
-    var content by remember(channelId, tab.params) { mutableStateOf<YouTubeClient.ChannelContent?>(null) }
+    var videos by remember(channelId, tab.params) { mutableStateOf<List<YouTubeClient.SearchItem>>(emptyList()) }
+    var playlists by remember(channelId, tab.params) { mutableStateOf<List<YouTubeClient.PlaylistItem>>(emptyList()) }
+    var next by remember(channelId, tab.params) { mutableStateOf<String?>(null) }
     LaunchedEffect(channelId, tab.params) {
         loading = true
         YouTubeClient.channelTab(channelId, channelName, tab.params)
-            .onSuccess { content = it; error = null }
+            .onSuccess { videos = it.videos; playlists = it.playlists; next = it.next; error = null }
             .onFailure { error = it.message }
         loading = false
     }
-    val c = content
     when {
         loading -> Loading()
         error != null -> InfoText(error ?: "")
-        c == null || (c.videos.isEmpty() && c.playlists.isEmpty()) -> InfoText("Nothing to show in this tab.")
+        videos.isEmpty() && playlists.isEmpty() -> InfoText("Nothing to show in this tab.")
         else -> {
-            if (c.playlists.isNotEmpty()) {
-                c.playlists.take(60).forEach { p -> PlaylistRow(p) { onOpenPlaylist(p) } }
-                if (c.videos.isNotEmpty()) Spacer(modifier = Modifier.height(8.dp))
+            playlists.forEach { p -> PlaylistRow(p) { onOpenPlaylist(p) } }
+            if (playlists.isNotEmpty() && videos.isNotEmpty()) Spacer(modifier = Modifier.height(8.dp))
+            videos.forEach { v -> VideoRow(v, onPlay) }
+            val token = next
+            if (token != null) {
+                LoadMoreButton(loadingMore) {
+                    scope.launch {
+                        loadingMore = true
+                        YouTubeClient.channelTab(channelId, channelName, tab.params, token)
+                            .onSuccess { page ->
+                                videos = (videos + page.videos).distinctBy { it.videoId }
+                                playlists = (playlists + page.playlists).distinctBy { it.playlistId }
+                                next = page.next.takeIf { it != token }
+                            }
+                            .onFailure { next = null }
+                        loadingMore = false
+                    }
+                }
             }
-            c.videos.take(60).forEach { v -> VideoRow(v, onPlay) }
         }
     }
 }
@@ -253,13 +283,16 @@ private fun PlaylistView(
     onBack: () -> Unit,
     onPlay: (YouTubeClient.SearchItem) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var loading by remember(playlist.playlistId) { mutableStateOf(true) }
+    var loadingMore by remember(playlist.playlistId) { mutableStateOf(false) }
     var error by remember(playlist.playlistId) { mutableStateOf<String?>(null) }
     var items by remember(playlist.playlistId) { mutableStateOf<List<YouTubeClient.SearchItem>>(emptyList()) }
+    var next by remember(playlist.playlistId) { mutableStateOf<String?>(null) }
     LaunchedEffect(playlist.playlistId) {
         loading = true
         YouTubeClient.playlistVideos(playlist.playlistId, channelId, channelName)
-            .onSuccess { items = it; error = null }
+            .onSuccess { items = it.videos; next = it.next; error = null }
             .onFailure { error = it.message }
         loading = false
     }
@@ -273,7 +306,24 @@ private fun PlaylistView(
         loading -> Loading()
         error != null -> InfoText(error ?: "")
         items.isEmpty() -> InfoText("This playlist is empty.")
-        else -> items.take(100).forEach { VideoRow(it, onPlay) }
+        else -> {
+            items.forEach { VideoRow(it, onPlay) }
+            val token = next
+            if (token != null) {
+                LoadMoreButton(loadingMore) {
+                    scope.launch {
+                        loadingMore = true
+                        YouTubeClient.playlistVideos(playlist.playlistId, channelId, channelName, token)
+                            .onSuccess { page ->
+                                items = (items + page.videos).distinctBy { it.videoId }
+                                next = page.next.takeIf { it != token }
+                            }
+                            .onFailure { next = null }
+                        loadingMore = false
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -340,10 +390,32 @@ private fun PlaylistRow(p: YouTubeClient.PlaylistItem, onClick: () -> Unit) {
     }
 }
 
+/** Placeholder rows that gently pulse while a list loads (instead of a lone spinner). */
 @Composable
 private fun Loading() {
-    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(color = NeonCyan, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "skeleton")
+    val alpha by transition.animateFloat(
+        initialValue = 0.10f,
+        targetValue = 0.26f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(800, easing = androidx.compose.animation.core.LinearEasing),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+        ),
+        label = "skeleton_alpha"
+    )
+    val tone = Color.White.copy(alpha = alpha)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        repeat(5) {
+            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.width(120.dp).height(68.dp).clip(RoundedCornerShape(10.dp)).background(tone))
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Box(modifier = Modifier.fillMaxWidth(0.9f).height(12.dp).clip(RoundedCornerShape(6.dp)).background(tone))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(modifier = Modifier.fillMaxWidth(0.5f).height(10.dp).clip(RoundedCornerShape(6.dp)).background(tone))
+                }
+            }
+        }
     }
 }
 

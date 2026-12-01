@@ -376,7 +376,7 @@ object YouTubeClient {
 
     data class PlaylistItem(val playlistId: String, val title: String, val thumbnailUrl: String?, val info: String)
 
-    data class ChannelContent(val videos: List<SearchItem>, val playlists: List<PlaylistItem>)
+    data class ChannelContent(val videos: List<SearchItem>, val playlists: List<PlaylistItem>, val next: String? = null)
 
     private fun postBrowse(body: JSONObject): JSONObject {
         val conn = (URL("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false").openConnection() as HttpURLConnection).apply {
@@ -459,6 +459,23 @@ object YouTubeClient {
         }
     }
 
+    /** Token of the last "load more" marker (continuationItemRenderer) in a browse response, if any. */
+    private fun lastBrowseContinuation(node: Any?): String? {
+        var found: String? = null
+        fun walk(n: Any?) {
+            when (n) {
+                is JSONObject -> {
+                    n.optJSONObject("continuationItemRenderer")?.let { r -> firstContinuationToken(r)?.let { found = it } }
+                    val keys = n.keys()
+                    while (keys.hasNext()) walk(n.opt(keys.next()))
+                }
+                is org.json.JSONArray -> for (i in 0 until n.length()) walk(n.opt(i))
+            }
+        }
+        walk(node)
+        return found
+    }
+
     /** Videos, Shorts and playlists inside one channel tab (or a whole playlist when [browseId] is `VL<playlistId>`). */
     private fun parseBrowseContent(root: JSONObject, channelId: String?, channelName: String): ChannelContent {
         val videos = LinkedHashMap<String, SearchItem>()
@@ -509,29 +526,43 @@ object YouTubeClient {
             }
         }
         walk(root)
-        return ChannelContent(videos.values.toList(), playlists.values.toList())
+        return ChannelContent(videos.values.toList(), playlists.values.toList(), lastBrowseContinuation(root))
     }
 
-    suspend fun channelTab(channelId: String, channelName: String, params: String): Result<ChannelContent> =
-        withContext(Dispatchers.IO) {
-            try {
-                val root = postBrowse(JSONObject().put("context", webContext()).put("browseId", channelId).put("params", params))
-                Result.success(parseBrowseContent(root, channelId, channelName))
-            } catch (e: Exception) {
-                Result.failure(Exception(e.message ?: "Could not load this tab"))
-            }
+    suspend fun channelTab(
+        channelId: String,
+        channelName: String,
+        params: String,
+        continuation: String? = null
+    ): Result<ChannelContent> = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().put("context", webContext())
+            if (continuation != null) body.put("continuation", continuation)
+            else body.put("browseId", channelId).put("params", params)
+            Result.success(parseBrowseContent(postBrowse(body), channelId, channelName))
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Could not load this tab"))
         }
+    }
 
-    suspend fun playlistVideos(playlistId: String, channelId: String?, channelName: String): Result<List<SearchItem>> =
-        withContext(Dispatchers.IO) {
-            try {
-                val id = if (playlistId.startsWith("VL")) playlistId else "VL$playlistId"
-                val root = postBrowse(JSONObject().put("context", webContext()).put("browseId", id))
-                Result.success(parseBrowseContent(root, channelId, channelName).videos)
-            } catch (e: Exception) {
-                Result.failure(Exception(e.message ?: "Could not load the playlist"))
+    suspend fun playlistVideos(
+        playlistId: String,
+        channelId: String?,
+        channelName: String,
+        continuation: String? = null
+    ): Result<ChannelContent> = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().put("context", webContext())
+            if (continuation != null) {
+                body.put("continuation", continuation)
+            } else {
+                body.put("browseId", if (playlistId.startsWith("VL")) playlistId else "VL$playlistId")
             }
+            Result.success(parseBrowseContent(postBrowse(body), channelId, channelName))
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Could not load the playlist"))
         }
+    }
 
     private suspend fun commentsWithoutKey(videoId: String, continuation: String?): Result<CommentPage> =
         withContext(Dispatchers.IO) {
