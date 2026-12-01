@@ -358,6 +358,181 @@ object YouTubeClient {
         }
     }
 
+    // ---- Full channel page: header, tabs (Videos / Shorts / Live / Playlists ...), playlists -------------------------
+
+    data class ChannelTabInfo(val title: String, val params: String)
+
+    data class ChannelHeader(
+        val name: String,
+        val handle: String,
+        val subscribers: String,
+        val videoCount: String,
+        val avatarUrl: String?,
+        val bannerUrl: String?,
+        val description: String
+    )
+
+    data class ChannelOverview(val header: ChannelHeader, val tabs: List<ChannelTabInfo>)
+
+    data class PlaylistItem(val playlistId: String, val title: String, val thumbnailUrl: String?, val info: String)
+
+    data class ChannelContent(val videos: List<SearchItem>, val playlists: List<PlaylistItem>)
+
+    private fun postBrowse(body: JSONObject): JSONObject {
+        val conn = (URL("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 8000
+            readTimeout = 15000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("User-Agent", BROWSER_UA)
+            setRequestProperty("X-YouTube-Client-Name", "1")
+            setRequestProperty("X-YouTube-Client-Version", WEB_CLIENT_VERSION)
+            setRequestProperty("Origin", "https://www.youtube.com")
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+        }
+        conn.outputStream.use { it.write(body.toString().toByteArray()) }
+        val code = conn.responseCode
+        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code !in 200..299) throw Exception("YouTube answered HTTP $code")
+        return JSONObject(text)
+    }
+
+    private fun lastUrl(arr: org.json.JSONArray?): String? =
+        arr?.optJSONObject(arr.length() - 1)?.optString("url")?.takeIf { it.isNotBlank() }?.let {
+            if (it.startsWith("//")) "https:$it" else it
+        }
+
+    /** Every plain text value stored under "content", "simpleText" or "text" below [node]. */
+    private fun collectTexts(node: Any?, out: MutableList<String>) {
+        when (node) {
+            is JSONObject -> {
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = node.opt(k)
+                    if (v is String && (k == "content" || k == "simpleText" || k == "text") && v.isNotBlank()) out += v
+                    else collectTexts(v, out)
+                }
+            }
+            is org.json.JSONArray -> for (i in 0 until node.length()) collectTexts(node.opt(i), out)
+        }
+    }
+
+    suspend fun channelOverview(channelId: String): Result<ChannelOverview> = withContext(Dispatchers.IO) {
+        try {
+            val root = postBrowse(JSONObject().put("context", webContext()).put("browseId", channelId))
+            val meta = findObject(root, "channelMetadataRenderer")
+            val headerNode = root.optJSONObject("header")
+            val texts = ArrayList<String>()
+            collectTexts(headerNode, texts)
+            val subs = texts.firstOrNull { it.contains("subscriber", true) }.orEmpty()
+            val vids = texts.firstOrNull { it.contains("video", true) && !it.contains("subscriber", true) && it.length < 30 }.orEmpty()
+            val handle = texts.firstOrNull { it.startsWith("@") && !it.contains(' ') }.orEmpty()
+            val banner = lastUrl(findObject(headerNode, "imageBannerViewModel")?.optJSONObject("image")?.optJSONArray("sources"))
+                ?: lastUrl(findObject(headerNode, "banner")?.optJSONArray("thumbnails"))
+            val avatar = lastUrl(meta?.optJSONObject("avatar")?.optJSONArray("thumbnails"))
+                ?: lastUrl(findObject(headerNode, "avatarViewModel")?.optJSONObject("image")?.optJSONArray("sources"))
+                ?: lastUrl(findObject(headerNode, "avatar")?.optJSONArray("thumbnails"))
+            val tabs = ArrayList<ChannelTabInfo>()
+            val tabArr = root.optJSONObject("contents")?.optJSONObject("twoColumnBrowseResultsRenderer")?.optJSONArray("tabs")
+            if (tabArr != null) {
+                for (i in 0 until tabArr.length()) {
+                    val tr = tabArr.optJSONObject(i)?.optJSONObject("tabRenderer") ?: continue
+                    val title = tr.optString("title")
+                    val params = tr.optJSONObject("endpoint")?.optJSONObject("browseEndpoint")?.optString("params").orEmpty()
+                    if (title.isNotBlank() && params.isNotBlank()) tabs += ChannelTabInfo(title, params)
+                }
+            }
+            val header = ChannelHeader(
+                name = meta?.optString("title").orEmpty(),
+                handle = handle,
+                subscribers = subs,
+                videoCount = vids,
+                avatarUrl = avatar,
+                bannerUrl = banner,
+                description = meta?.optString("description").orEmpty()
+            )
+            Result.success(ChannelOverview(header, tabs))
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Could not load the channel"))
+        }
+    }
+
+    /** Videos, Shorts and playlists inside one channel tab (or a whole playlist when [browseId] is `VL<playlistId>`). */
+    private fun parseBrowseContent(root: JSONObject, channelId: String?, channelName: String): ChannelContent {
+        val videos = LinkedHashMap<String, SearchItem>()
+        collectVideoRenderers(root).forEach { videos.putIfAbsent(it.videoId, it) }
+        val playlists = LinkedHashMap<String, PlaylistItem>()
+        fun walk(node: Any?) {
+            when (node) {
+                is JSONObject -> {
+                    node.optJSONObject("lockupViewModel")?.let { lv ->
+                        val id = lv.optString("contentId")
+                        val type = lv.optString("contentType")
+                        val title = lv.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+                            ?.optJSONObject("title")?.optString("content").orEmpty()
+                        val thumb = lastUrl(findObject(lv, "thumbnailViewModel")?.optJSONObject("image")?.optJSONArray("sources"))
+                        val badge = findObject(lv, "thumbnailBadgeViewModel")?.optString("text").orEmpty()
+                        if (id.isNotBlank() && title.isNotBlank()) {
+                            if (type.contains("PLAYLIST") || type.contains("PODCAST")) {
+                                playlists.putIfAbsent(id, PlaylistItem(id, title, thumb, badge))
+                            } else if (type.contains("VIDEO")) {
+                                videos.putIfAbsent(id, SearchItem(id, title, channelName, badge, thumb, channelId))
+                            }
+                        }
+                    }
+                    node.optJSONObject("shortsLockupViewModel")?.let { sl ->
+                        val id = sl.optJSONObject("onTap")?.optJSONObject("innertubeCommand")
+                            ?.optJSONObject("reelWatchEndpoint")?.optString("videoId").orEmpty()
+                        val title = sl.optJSONObject("overlayMetadata")?.optJSONObject("primaryText")?.optString("content").orEmpty()
+                        if (id.isNotBlank()) {
+                            videos.putIfAbsent(id, SearchItem(id, title.ifBlank { "Short" }, channelName, "Short", lastUrl(sl.optJSONObject("thumbnail")?.optJSONArray("sources")), channelId))
+                        }
+                    }
+                    val gp = node.optJSONObject("gridPlaylistRenderer") ?: node.optJSONObject("playlistRenderer")
+                    if (gp != null) {
+                        val id = gp.optString("playlistId")
+                        val title = textOf(gp.optJSONObject("title"))
+                        if (id.isNotBlank() && title.isNotBlank()) {
+                            val thumb = lastUrl(gp.optJSONObject("thumbnail")?.optJSONArray("thumbnails"))
+                                ?: lastUrl(findObject(gp, "thumbnailRenderer")?.optJSONObject("playlistVideoThumbnailRenderer")
+                                    ?.optJSONObject("thumbnail")?.optJSONArray("thumbnails"))
+                            val info = textOf(gp.optJSONObject("videoCountText")).ifBlank { gp.optString("videoCount") }
+                            playlists.putIfAbsent(id, PlaylistItem(id, title, thumb, info))
+                        }
+                    }
+                    val keys = node.keys()
+                    while (keys.hasNext()) walk(node.opt(keys.next()))
+                }
+                is org.json.JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
+            }
+        }
+        walk(root)
+        return ChannelContent(videos.values.toList(), playlists.values.toList())
+    }
+
+    suspend fun channelTab(channelId: String, channelName: String, params: String): Result<ChannelContent> =
+        withContext(Dispatchers.IO) {
+            try {
+                val root = postBrowse(JSONObject().put("context", webContext()).put("browseId", channelId).put("params", params))
+                Result.success(parseBrowseContent(root, channelId, channelName))
+            } catch (e: Exception) {
+                Result.failure(Exception(e.message ?: "Could not load this tab"))
+            }
+        }
+
+    suspend fun playlistVideos(playlistId: String, channelId: String?, channelName: String): Result<List<SearchItem>> =
+        withContext(Dispatchers.IO) {
+            try {
+                val id = if (playlistId.startsWith("VL")) playlistId else "VL$playlistId"
+                val root = postBrowse(JSONObject().put("context", webContext()).put("browseId", id))
+                Result.success(parseBrowseContent(root, channelId, channelName).videos)
+            } catch (e: Exception) {
+                Result.failure(Exception(e.message ?: "Could not load the playlist"))
+            }
+        }
+
     private suspend fun commentsWithoutKey(videoId: String, continuation: String?): Result<CommentPage> =
         withContext(Dispatchers.IO) {
             try {
@@ -865,6 +1040,7 @@ object YouTubeClient {
                 is JSONObject -> {
                     node.optJSONObject("videoRenderer")?.let { parse(it)?.let { v -> out.putIfAbsent(v.videoId, v) } }
                     node.optJSONObject("compactVideoRenderer")?.let { parse(it)?.let { v -> out.putIfAbsent(v.videoId, v) } }
+                    node.optJSONObject("playlistVideoRenderer")?.let { parse(it)?.let { v -> out.putIfAbsent(v.videoId, v) } }
                     for (key in node.keys()) walk(node.opt(key))
                 }
                 is org.json.JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))

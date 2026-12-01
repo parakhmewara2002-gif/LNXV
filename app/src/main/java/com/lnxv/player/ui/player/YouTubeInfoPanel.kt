@@ -3,6 +3,8 @@ package com.lnxv.player.ui.player
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -92,7 +94,7 @@ private fun ChannelTab(
     webChannel: Pair<String, String>?,
     onPlay: (YouTubeClient.SearchItem) -> Unit
 ) {
-    // Videos opened from a pasted link carry no channel: ask YouTube who published it.
+    // Videos opened from a pasted link (or a search result without a channel link) carry no channel: ask YouTube.
     var channelId by remember(video.youtubeId) { mutableStateOf(video.youtubeChannelId) }
     var channelName by remember(video.youtubeId) { mutableStateOf(video.youtubeChannelName) }
     var lookupFailed by remember(video.youtubeId) { mutableStateOf(false) }
@@ -112,52 +114,228 @@ private fun ChannelTab(
             lookupFailed = false
         }
     }
-    val channelId0 = channelId
-    if (channelId0 == null) {
+    val id = channelId
+    if (id == null) {
         if (lookupFailed) InfoText("Could not find the channel of this video.") else Loading()
         return
     }
-    var loading by remember(channelId0) { mutableStateOf(true) }
-    var error by remember(channelId0) { mutableStateOf<String?>(null) }
-    var items by remember(channelId0) { mutableStateOf<List<YouTubeClient.SearchItem>>(emptyList()) }
-    LaunchedEffect(channelId0) {
+    ChannelBrowser(channelId = id, fallbackName = channelName ?: "Channel", onPlay = onPlay)
+}
+
+/** The channel page as YouTube shows it: header, tabs (Videos, Shorts, Live, Playlists, ...), playlists, About. */
+@Composable
+private fun ChannelBrowser(channelId: String, fallbackName: String, onPlay: (YouTubeClient.SearchItem) -> Unit) {
+    var overview by remember(channelId) { mutableStateOf<YouTubeClient.ChannelOverview?>(null) }
+    var overviewError by remember(channelId) { mutableStateOf<String?>(null) }
+    var selected by remember(channelId) { mutableStateOf("") }
+    var openPlaylist by remember(channelId) { mutableStateOf<YouTubeClient.PlaylistItem?>(null) }
+
+    LaunchedEffect(channelId) {
+        YouTubeClient.channelOverview(channelId)
+            .onSuccess { ov ->
+                overview = ov
+                selected = (ov.tabs.firstOrNull { it.title.equals("Videos", true) } ?: ov.tabs.firstOrNull())?.title ?: "About"
+            }
+            .onFailure { overviewError = it.message }
+    }
+
+    val ov = overview
+    if (ov == null) {
+        if (overviewError != null) {
+            // Overview failed (layout changed / blocked): still show the plain list of uploads.
+            InfoText(overviewError ?: "")
+            LegacyUploads(channelId, fallbackName, onPlay)
+        } else {
+            Loading()
+        }
+        return
+    }
+
+    val h = ov.header
+    val name = h.name.ifBlank { fallbackName }
+    h.bannerUrl?.let {
+        AsyncImage(
+            model = it, contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxWidth().height(72.dp).clip(RoundedCornerShape(12.dp)).background(Color(0x22FFFFFF))
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        AsyncImage(
+            model = h.avatarUrl, contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.size(56.dp).clip(CircleShape).background(Color(0x33FFFFFF))
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val line = listOf(h.handle, h.subscribers, h.videoCount).filter { it.isNotBlank() }.joinToString("  ·  ")
+            if (line.isNotEmpty()) Text(line, color = Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    Spacer(modifier = Modifier.height(12.dp))
+
+    // Tab strip: the channel's own tabs plus a local About tab.
+    val tabTitles = ov.tabs.map { it.title }.filter { !it.equals("Search", true) } + "About"
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        tabTitles.forEach { t ->
+            TabChip(t, selected == t && openPlaylist == null) {
+                selected = t
+                openPlaylist = null
+            }
+        }
+    }
+    Spacer(modifier = Modifier.height(10.dp))
+
+    val pl = openPlaylist
+    when {
+        pl != null -> PlaylistView(pl, channelId, name, onBack = { openPlaylist = null }, onPlay = onPlay)
+        selected == "About" -> AboutView(h)
+        else -> {
+            val tab = ov.tabs.firstOrNull { it.title == selected }
+            if (tab != null) {
+                TabContentView(channelId, name, tab, onPlay, onOpenPlaylist = { openPlaylist = it })
+            }
+        }
+    }
+}
+
+@Composable
+private fun AboutView(h: YouTubeClient.ChannelHeader) {
+    if (h.description.isBlank()) InfoText("This channel has no description.")
+    else Text(h.description, color = Color.White, fontSize = 14.sp)
+    Spacer(modifier = Modifier.height(10.dp))
+    listOf(h.handle, h.subscribers, h.videoCount).filter { it.isNotBlank() }.forEach {
+        Text(it, color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 2.dp))
+    }
+}
+
+@Composable
+private fun TabContentView(
+    channelId: String,
+    channelName: String,
+    tab: YouTubeClient.ChannelTabInfo,
+    onPlay: (YouTubeClient.SearchItem) -> Unit,
+    onOpenPlaylist: (YouTubeClient.PlaylistItem) -> Unit
+) {
+    var loading by remember(channelId, tab.params) { mutableStateOf(true) }
+    var error by remember(channelId, tab.params) { mutableStateOf<String?>(null) }
+    var content by remember(channelId, tab.params) { mutableStateOf<YouTubeClient.ChannelContent?>(null) }
+    LaunchedEffect(channelId, tab.params) {
         loading = true
-        YouTubeClient.channelVideos(channelId0)
-            .onSuccess { items = it; error = null }
-            .onFailure { error = it.message ?: "Could not load the channel" }
+        YouTubeClient.channelTab(channelId, channelName, tab.params)
+            .onSuccess { content = it; error = null }
+            .onFailure { error = it.message }
         loading = false
     }
-    Text(
-        channelName ?: "Channel",
-        color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold
-    )
-    Spacer(modifier = Modifier.height(10.dp))
+    val c = content
     when {
         loading -> Loading()
         error != null -> InfoText(error ?: "")
-        items.isEmpty() -> InfoText("No videos found.")
-        else -> items.forEach { item ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onPlay(item) }
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AsyncImage(
-                    model = item.thumbnailUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.width(120.dp).height(68.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x33FFFFFF))
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(item.title, color = Color.White, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(item.duration, color = Muted, fontSize = 12.sp)
-                }
+        c == null || (c.videos.isEmpty() && c.playlists.isEmpty()) -> InfoText("Nothing to show in this tab.")
+        else -> {
+            if (c.playlists.isNotEmpty()) {
+                c.playlists.take(60).forEach { p -> PlaylistRow(p) { onOpenPlaylist(p) } }
+                if (c.videos.isNotEmpty()) Spacer(modifier = Modifier.height(8.dp))
             }
+            c.videos.take(60).forEach { v -> VideoRow(v, onPlay) }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistView(
+    playlist: YouTubeClient.PlaylistItem,
+    channelId: String,
+    channelName: String,
+    onBack: () -> Unit,
+    onPlay: (YouTubeClient.SearchItem) -> Unit
+) {
+    var loading by remember(playlist.playlistId) { mutableStateOf(true) }
+    var error by remember(playlist.playlistId) { mutableStateOf<String?>(null) }
+    var items by remember(playlist.playlistId) { mutableStateOf<List<YouTubeClient.SearchItem>>(emptyList()) }
+    LaunchedEffect(playlist.playlistId) {
+        loading = true
+        YouTubeClient.playlistVideos(playlist.playlistId, channelId, channelName)
+            .onSuccess { items = it; error = null }
+            .onFailure { error = it.message }
+        loading = false
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TabChip("\u2190 Back", false, onBack)
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(playlist.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+    when {
+        loading -> Loading()
+        error != null -> InfoText(error ?: "")
+        items.isEmpty() -> InfoText("This playlist is empty.")
+        else -> items.take(100).forEach { VideoRow(it, onPlay) }
+    }
+}
+
+@Composable
+private fun LegacyUploads(channelId: String, channelName: String, onPlay: (YouTubeClient.SearchItem) -> Unit) {
+    var loading by remember(channelId) { mutableStateOf(true) }
+    var items by remember(channelId) { mutableStateOf<List<YouTubeClient.SearchItem>>(emptyList()) }
+    LaunchedEffect(channelId) {
+        YouTubeClient.channelVideos(channelId).onSuccess { items = it }
+        loading = false
+    }
+    Text(channelName, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    Spacer(modifier = Modifier.height(8.dp))
+    if (loading) Loading() else items.take(60).forEach { VideoRow(it, onPlay) }
+}
+
+@Composable
+private fun VideoRow(item: YouTubeClient.SearchItem, onPlay: (YouTubeClient.SearchItem) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onPlay(item) }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(
+            model = item.thumbnailUrl,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.width(120.dp).height(68.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x33FFFFFF))
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(item.title, color = Color.White, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(item.duration, color = Muted, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun PlaylistRow(p: YouTubeClient.PlaylistItem, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(
+            model = p.thumbnailUrl,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.width(120.dp).height(68.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x33FFFFFF))
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(p.title, color = Color.White, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text("Playlist" + if (p.info.isNotBlank()) "  ·  ${p.info}" else "", color = Muted, fontSize = 12.sp)
         }
     }
 }
