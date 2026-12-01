@@ -248,7 +248,8 @@ fun BoxScope.PlayerSidePanels(
             android.content.res.Configuration.ORIENTATION_LANDSCAPE) 0.42f else 0.6f
     ) {
         uiState.currentVideo?.let { v ->
-            YouTubeInfoPanel(video = v, onPlay = { viewModel.playYouTubeItem(it) })
+            val webChannel by viewModel.webBridge.channel.collectAsState()
+            YouTubeInfoPanel(video = v, webChannel = webChannel, onPlay = { viewModel.playYouTubeItem(it) })
         }
     }
 

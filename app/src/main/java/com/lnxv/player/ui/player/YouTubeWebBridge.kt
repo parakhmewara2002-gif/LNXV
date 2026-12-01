@@ -46,6 +46,10 @@ class YouTubeWebBridge {
     private val _qualities = MutableStateFlow<Pair<List<String>, String>>(emptyList<String>() to "")
     val qualities: StateFlow<Pair<List<String>, String>> = _qualities.asStateFlow()
 
+    /** (channelId, channelName) read from the watch page itself (ytInitialPlayerResponse.videoDetails). */
+    private val _channel = MutableStateFlow<Pair<String, String>?>(null)
+    val channel: StateFlow<Pair<String, String>?> = _channel.asStateFlow()
+
     @Volatile
     private var startAtMs = 0L
 
@@ -73,6 +77,7 @@ class YouTubeWebBridge {
         _active.value = false
         _state.value = WebVideoState()
         _qualities.value = emptyList<String>() to ""
+        _channel.value = null
     }
 
     /** Injects the reporting script; safe to call on every page load (the script guards itself). */
@@ -162,6 +167,11 @@ class YouTubeWebBridge {
     }
 
     @JavascriptInterface
+    fun onChannel(id: String, name: String) {
+        if (id.startsWith("UC")) _channel.value = id to name
+    }
+
+    @JavascriptInterface
     fun onQualities(json: String) {
         val o = runCatching { JSONObject(json) }.getOrNull() ?: return
         val arr = o.optJSONArray("l") ?: return
@@ -215,7 +225,10 @@ class YouTubeWebBridge {
                 st.setProperty('overflow','visible','important');st.setProperty('clip-path','none','important');
               }
             }
+            var chSent=false;
             setInterval(function(){
+              if(!chSent){try{var vd=(window.ytInitialPlayerResponse||{}).videoDetails;
+                if(vd&&vd.channelId){chSent=true;LNXVBridge.onChannel(vd.channelId,vd.author||'');}}catch(x){}}
               var el=V();if(!el)return;
               var d=el.duration,fin=isFinite(d)&&d>0;
               if(!applied&&el.readyState>=1&&fin){applied=true;el.muted=false;}

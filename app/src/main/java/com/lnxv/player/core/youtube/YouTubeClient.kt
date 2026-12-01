@@ -759,8 +759,11 @@ object YouTubeClient {
                         ?: item.optJSONObject("longBylineText")?.optJSONArray("runs")?.optJSONObject(0)
                         ?: item.optJSONObject("ownerText")?.optJSONArray("runs")?.optJSONObject(0)
                     val channel = byline?.optString("text") ?: ""
+                    // Some result layouts carry the channel link on a different byline run (or only on the avatar):
+                    // take the first UC... browse id found anywhere inside this result.
                     val channelId = byline?.optJSONObject("navigationEndpoint")
-                        ?.optJSONObject("browseEndpoint")?.optString("browseId")?.takeIf { it.isNotBlank() }
+                        ?.optJSONObject("browseEndpoint")?.optString("browseId")?.takeIf { it.startsWith("UC") }
+                        ?: firstChannelBrowseId(item)
 
                     val lengthObj = item.optJSONObject("lengthText")
                     val duration = lengthObj?.optString("simpleText")

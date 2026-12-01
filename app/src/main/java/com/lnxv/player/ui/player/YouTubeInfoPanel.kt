@@ -51,7 +51,11 @@ private val Muted = Color(0xFFB7BEC8)
  * playing and stays visible, so opening it never covers or pauses the picture.
  */
 @Composable
-fun YouTubeInfoPanel(video: VideoItem, onPlay: (YouTubeClient.SearchItem) -> Unit) {
+fun YouTubeInfoPanel(
+    video: VideoItem,
+    webChannel: Pair<String, String>? = null,
+    onPlay: (YouTubeClient.SearchItem) -> Unit
+) {
     var tab by remember(video.youtubeId) { mutableStateOf(0) }
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -59,7 +63,7 @@ fun YouTubeInfoPanel(video: VideoItem, onPlay: (YouTubeClient.SearchItem) -> Uni
             TabChip("Comments", tab == 1) { tab = 1 }
         }
         Spacer(modifier = Modifier.height(12.dp))
-        if (tab == 0) ChannelTab(video, onPlay) else CommentsTab(video)
+        if (tab == 0) ChannelTab(video, webChannel, onPlay) else CommentsTab(video)
         Spacer(modifier = Modifier.height(16.dp))
     }
 }
@@ -83,7 +87,11 @@ private fun InfoText(text: String) {
 }
 
 @Composable
-private fun ChannelTab(video: VideoItem, onPlay: (YouTubeClient.SearchItem) -> Unit) {
+private fun ChannelTab(
+    video: VideoItem,
+    webChannel: Pair<String, String>?,
+    onPlay: (YouTubeClient.SearchItem) -> Unit
+) {
     // Videos opened from a pasted link carry no channel: ask YouTube who published it.
     var channelId by remember(video.youtubeId) { mutableStateOf(video.youtubeChannelId) }
     var channelName by remember(video.youtubeId) { mutableStateOf(video.youtubeChannelName) }
@@ -94,6 +102,14 @@ private fun ChannelTab(video: VideoItem, onPlay: (YouTubeClient.SearchItem) -> U
             YouTubeClient.videoOwner(vid)
                 .onSuccess { channelId = it.first; channelName = it.second.ifBlank { null } }
                 .onFailure { lookupFailed = true }
+        }
+    }
+    // The watch page itself also reports its channel; use it when nothing else knew.
+    LaunchedEffect(webChannel) {
+        if (channelId == null && webChannel != null) {
+            channelId = webChannel.first
+            channelName = webChannel.second.ifBlank { null }
+            lookupFailed = false
         }
     }
     val channelId0 = channelId
