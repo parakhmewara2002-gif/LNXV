@@ -344,7 +344,22 @@ fun PlayerScreen(
             }
     ) {
         // Player Surface View
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        // While the channel/comments panel is open the video shrinks into the part of the screen the panel leaves free
+        // (top in portrait, left in landscape) instead of being covered by it.
+        val ytPanelLandscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val ytAreaH by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (uiState.showYouTubePanel && !ytPanelLandscape) 0.4f else 1f,
+            animationSpec = androidx.compose.animation.core.tween(280), label = "yt_area_h"
+        )
+        val ytAreaW by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (uiState.showYouTubePanel && ytPanelLandscape) 0.58f else 1f,
+            animationSpec = androidx.compose.animation.core.tween(280), label = "yt_area_w"
+        )
+        Box(
+            modifier = Modifier.fillMaxWidth(ytAreaW).fillMaxHeight(ytAreaH),
+            contentAlignment = Alignment.Center
+        ) {
             val curVideo = uiState.currentVideo
             val isYouTubeWeb = uiState.youtubeWebVideoId != null || curVideo?.mimeType == "video/youtube" || (curVideo?.path != null && com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(curVideo.path)) || (curVideo?.uri != null && com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(curVideo.uri.toString()))
             if (isYouTubeWeb && curVideo != null) {
@@ -670,7 +685,7 @@ fun PlayerScreen(
 
             // Controls Overlay (hidden while a panel/menu is open, otherwise the dimmed controls show through it)
             val panelOpen = uiState.showSpeedDialog || uiState.showAspectRatioDialog || uiState.showQualityDialog || uiState.showAudioDialog ||
-                uiState.showSubtitleDialog || uiState.showPropertiesDialog || isMoreMenuOpen
+                uiState.showSubtitleDialog || uiState.showYouTubePanel || uiState.showPropertiesDialog || isMoreMenuOpen
             val controlsShown = (uiState.isControlsVisible || playbackState.isScreenLocked) && !panelOpen && !inYouTubeWeb
             // While the controls are up, buffering is shown as a ring on the play button itself (no second circle behind it).
             BufferingIndicator(isBuffering = playbackState.isBuffering && !controlsShown && !inYouTubeWeb)
@@ -746,7 +761,7 @@ fun PlayerScreen(
 
         // Frosted-glass backdrop: snapshot of the video taken whenever a panel / menu opens
         val anyPanelOpen = uiState.showSpeedDialog || uiState.showAspectRatioDialog || uiState.showQualityDialog || uiState.showAudioDialog ||
-            uiState.showSubtitleDialog || uiState.showPropertiesDialog || isMoreMenuOpen
+            uiState.showSubtitleDialog || uiState.showYouTubePanel || uiState.showPropertiesDialog || isMoreMenuOpen
         LaunchedEffect(anyPanelOpen) {
             if (anyPanelOpen) {
                 val view = playerViewRef

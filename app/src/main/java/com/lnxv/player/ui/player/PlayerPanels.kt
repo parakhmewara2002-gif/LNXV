@@ -153,6 +153,10 @@ fun BoxScope.PlayerSidePanel(
     icon: ImageVector,
     onDismiss: () -> Unit,
     backdrop: ImageBitmap? = null,
+    /** False keeps the video undimmed behind the panel (tap outside still closes it). */
+    dimBackground: Boolean = true,
+    /** Portrait: max panel height as a fraction of the screen. Landscape: panel width as a fraction. */
+    sizeFraction: Float? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     BackHandler(enabled = visible) { onDismiss() }
@@ -166,7 +170,7 @@ fun BoxScope.PlayerSidePanel(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0x66000000))
+                .background(if (dimBackground) Color(0x66000000) else Color.Transparent)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -180,7 +184,7 @@ fun BoxScope.PlayerSidePanel(
         val screenH = maxHeight
         val landscape = screenW > screenH
         if (landscape) {
-            val panelWidth = 380.dp.coerceAtMost(screenW * 0.6f)
+            val panelWidth = if (sizeFraction != null) screenW * sizeFraction else 380.dp.coerceAtMost(screenW * 0.6f)
             val shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)
             AnimatedVisibility(
                 visible = visible,
@@ -217,7 +221,7 @@ fun BoxScope.PlayerSidePanel(
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 PanelSurface(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = screenH * 0.8f),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = screenH * (sizeFraction ?: 0.8f)),
                     shape = shape,
                     title = title,
                     icon = icon,

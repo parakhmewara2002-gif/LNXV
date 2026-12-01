@@ -130,6 +130,68 @@ object YouTubeClient {
 
     private val STREAM_CLIENTS = listOf(VISIONOS) + CLIENTS
 
+    data class Comment(
+        val author: String,
+        val avatarUrl: String?,
+        val text: String,
+        val likes: Long,
+        val published: String,
+        val replies: Int
+    )
+
+    data class CommentPage(val items: List<Comment>, val nextPageToken: String?)
+
+    /**
+     * Top-level comments through the official YouTube Data API v3 (`commentThreads.list`). Works without a Google
+     * account but needs a free API key (Google Cloud -> YouTube Data API v3 -> API key).
+     */
+    suspend fun comments(videoId: String, apiKey: String, pageToken: String? = null): Result<CommentPage> =
+        withContext(Dispatchers.IO) {
+            try {
+                val url = "https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&maxResults=30&order=relevance" +
+                    "&textFormat=plainText&videoId=${java.net.URLEncoder.encode(videoId, "UTF-8")}" +
+                    "&key=${java.net.URLEncoder.encode(apiKey.trim(), "UTF-8")}" +
+                    (pageToken?.let { "&pageToken=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: "")
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 15000
+                }
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) {
+                    val reason = runCatching {
+                        JSONObject(body).getJSONObject("error").getJSONArray("errors").getJSONObject(0).optString("reason")
+                    }.getOrNull().orEmpty()
+                    val msg = when (reason) {
+                        "commentsDisabled" -> "Comments are turned off for this video"
+                        "keyInvalid", "badRequest" -> "The API key is not valid"
+                        "quotaExceeded", "dailyLimitExceeded" -> "Today's free API quota is used up"
+                        "forbidden", "accessNotConfigured" -> "YouTube Data API v3 is not enabled for this key"
+                        else -> "Could not load comments (HTTP $code)"
+                    }
+                    return@withContext Result.failure(Exception(msg))
+                }
+                val json = JSONObject(body)
+                val arr = json.optJSONArray("items") ?: org.json.JSONArray()
+                val list = (0 until arr.length()).mapNotNull { i ->
+                    val thread = arr.optJSONObject(i)?.optJSONObject("snippet") ?: return@mapNotNull null
+                    val c = thread.optJSONObject("topLevelComment")?.optJSONObject("snippet") ?: return@mapNotNull null
+                    Comment(
+                        author = c.optString("authorDisplayName"),
+                        avatarUrl = c.optString("authorProfileImageUrl").takeIf { it.isNotBlank() },
+                        text = c.optString("textDisplay"),
+                        likes = c.optLong("likeCount"),
+                        published = c.optString("publishedAt").take(10),
+                        replies = thread.optInt("totalReplyCount")
+                    )
+                }
+                Result.success(CommentPage(list, json.optString("nextPageToken").takeIf { it.isNotBlank() }))
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
     @Volatile
     private var directBlockedAtMs = 0L
 

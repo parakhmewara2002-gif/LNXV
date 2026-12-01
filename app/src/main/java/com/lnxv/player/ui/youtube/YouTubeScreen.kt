@@ -140,7 +140,9 @@ fun YouTubeScreen(
                 dateAddedSec = System.currentTimeMillis() / 1000,
                 folderPath = "YouTube",
                 folderName = "YouTube",
-                youtubeId = item.videoId
+                youtubeId = item.videoId,
+                youtubeChannelId = item.channelId,
+                youtubeChannelName = item.channel
             )
             session.pendingOpenVideoId.value = LNXVApplication.TRANSIENT_VIDEO_ID
             return
@@ -163,7 +165,9 @@ fun YouTubeScreen(
                     folderPath = "YouTube",
                     folderName = "YouTube",
                     audioUrl = stream.audioUrl,
-                    youtubeId = item.videoId
+                    youtubeId = item.videoId,
+                    youtubeChannelId = item.channelId,
+                    youtubeChannelName = item.channel
                 )
                 session.pendingOpenVideoId.value = LNXVApplication.TRANSIENT_VIDEO_ID
             }.onFailure { err ->

@@ -45,6 +45,7 @@ data class PlayerUiState(
     val showQualityDialog: Boolean = false,
     val showAudioDialog: Boolean = false,
     val showSubtitleDialog: Boolean = false,
+    val showYouTubePanel: Boolean = false,
     val showOnlineSubtitleDialog: Boolean = false,
     val showPictureDialog: Boolean = false,
     val showBookmarksDialog: Boolean = false,
@@ -778,6 +779,35 @@ class PlayerViewModel(
 
     fun showAudioDialog(show: Boolean) {
         _uiState.value = _uiState.value.copy(showAudioDialog = show)
+    }
+
+    fun showYouTubePanel(show: Boolean) {
+        _uiState.value = _uiState.value.copy(showYouTubePanel = show)
+    }
+
+    /** Plays another YouTube video picked inside the "Channel & comments" panel (same player, no new screen). */
+    fun playYouTubeItem(item: com.lnxv.player.core.youtube.YouTubeClient.SearchItem) {
+        val watch = "https://www.youtube.com/watch?v=${item.videoId}"
+        val video = VideoItem(
+            id = LNXVApplication.TRANSIENT_VIDEO_ID,
+            title = item.title,
+            uri = Uri.parse(watch),
+            path = watch,
+            durationMs = 0L,
+            sizeBytes = 0L,
+            width = 0,
+            height = 0,
+            mimeType = "video/youtube",
+            dateAddedSec = System.currentTimeMillis() / 1000,
+            folderPath = "YouTube",
+            folderName = "YouTube",
+            youtubeId = item.videoId,
+            youtubeChannelId = item.channelId,
+            youtubeChannelName = item.channel
+        )
+        session.transientVideo = video
+        _uiState.value = _uiState.value.copy(showYouTubePanel = false)
+        viewModelScope.launch { begin(video, rebuildQueue = true) }
     }
 
     fun showSubtitleDialog(show: Boolean) {

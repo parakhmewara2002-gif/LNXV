@@ -25,7 +25,10 @@ data class VideoItem(
     /** Adaptive YouTube streams are video-only; this is the matching audio track URL to merge in the player. */
     val audioUrl: String? = null,
     /** Set for YouTube items so the player can re-resolve qualities and fall back to the web player. */
-    val youtubeId: String? = null
+    val youtubeId: String? = null,
+    /** YouTube channel of this video (when known), for the in-player "Channel & comments" panel. */
+    val youtubeChannelId: String? = null,
+    val youtubeChannelName: String? = null
 ) {
     val isEncryptedVault: Boolean get() = isVault && vaultFile != null
 

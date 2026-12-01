@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import com.lnxv.player.core.design.icons.AspectRatio
+import com.lnxv.player.core.design.icons.Forum
 import com.lnxv.player.core.design.icons.Audiotrack
 import com.lnxv.player.core.design.icons.HighQuality
 import com.lnxv.player.core.design.icons.FastForward
@@ -233,6 +234,21 @@ fun BoxScope.PlayerSidePanels(
                 { viewModel.showSubtitleDialog(false); viewModel.showOnlineSubtitleDialog(true) }
             } else null
         )
+    }
+
+    PlayerSidePanel(
+        visible = uiState.showYouTubePanel,
+        title = "Channel & comments",
+        icon = Icons.Default.Forum,
+        onDismiss = { viewModel.showYouTubePanel(false) },
+        backdrop = glassBackdrop,
+        dimBackground = false,
+        sizeFraction = if (androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE) 0.42f else 0.6f
+    ) {
+        uiState.currentVideo?.let { v ->
+            YouTubeInfoPanel(video = v, onPlay = { viewModel.playYouTubeItem(it) })
+        }
     }
 
     PlayerSidePanel(

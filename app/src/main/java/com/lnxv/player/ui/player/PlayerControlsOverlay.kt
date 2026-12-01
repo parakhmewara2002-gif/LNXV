@@ -48,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import com.lnxv.player.core.design.icons.AspectRatio
+import com.lnxv.player.core.design.icons.Forum
 import com.lnxv.player.core.design.icons.ForwardArrow
 import com.lnxv.player.core.design.icons.GraphicEq
 import com.lnxv.player.core.design.icons.HighQuality
@@ -281,6 +282,9 @@ fun IosPlayerControls(
                     PillIcon(Icons.Default.HighQuality, "Quality", onClick = { viewModel.showQualityDialog(true) })
                     PillIcon(Icons.Default.GraphicEq, stringResource(R.string.cd_audio_tracks), onClick = { viewModel.showAudioDialog(true) })
                     PillIcon(Icons.Default.Subtitles, stringResource(R.string.cd_subtitles), onClick = { viewModel.showSubtitleDialog(true) })
+                    if (video?.youtubeId != null) {
+                        PillIcon(Icons.Default.Forum, "Channel & comments", onClick = { viewModel.showYouTubePanel(true) })
+                    }
                 }
             }
         }
