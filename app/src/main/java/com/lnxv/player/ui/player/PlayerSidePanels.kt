@@ -243,6 +243,7 @@ fun BoxScope.PlayerSidePanels(
         onDismiss = { viewModel.showYouTubePanel(false) },
         backdrop = glassBackdrop,
         dimBackground = false,
+        fixedHeight = true,
         sizeFraction = if (androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
             android.content.res.Configuration.ORIENTATION_LANDSCAPE) 0.42f else 0.6f
     ) {

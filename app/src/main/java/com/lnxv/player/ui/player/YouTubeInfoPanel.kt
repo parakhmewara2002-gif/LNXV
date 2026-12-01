@@ -84,23 +84,35 @@ private fun InfoText(text: String) {
 
 @Composable
 private fun ChannelTab(video: VideoItem, onPlay: (YouTubeClient.SearchItem) -> Unit) {
-    val channelId = video.youtubeChannelId
-    if (channelId == null) {
-        InfoText("The channel of this video is not known. Open a video from the YouTube search or a channel list to see its channel here.")
+    // Videos opened from a pasted link carry no channel: ask YouTube who published it.
+    var channelId by remember(video.youtubeId) { mutableStateOf(video.youtubeChannelId) }
+    var channelName by remember(video.youtubeId) { mutableStateOf(video.youtubeChannelName) }
+    var lookupFailed by remember(video.youtubeId) { mutableStateOf(false) }
+    LaunchedEffect(video.youtubeId) {
+        val vid = video.youtubeId
+        if (channelId == null && vid != null) {
+            YouTubeClient.videoOwner(vid)
+                .onSuccess { channelId = it.first; channelName = it.second.ifBlank { null } }
+                .onFailure { lookupFailed = true }
+        }
+    }
+    val channelId0 = channelId
+    if (channelId0 == null) {
+        if (lookupFailed) InfoText("Could not find the channel of this video.") else Loading()
         return
     }
-    var loading by remember(channelId) { mutableStateOf(true) }
-    var error by remember(channelId) { mutableStateOf<String?>(null) }
-    var items by remember(channelId) { mutableStateOf<List<YouTubeClient.SearchItem>>(emptyList()) }
-    LaunchedEffect(channelId) {
+    var loading by remember(channelId0) { mutableStateOf(true) }
+    var error by remember(channelId0) { mutableStateOf<String?>(null) }
+    var items by remember(channelId0) { mutableStateOf<List<YouTubeClient.SearchItem>>(emptyList()) }
+    LaunchedEffect(channelId0) {
         loading = true
-        YouTubeClient.channelVideos(channelId)
+        YouTubeClient.channelVideos(channelId0)
             .onSuccess { items = it; error = null }
             .onFailure { error = it.message ?: "Could not load the channel" }
         loading = false
     }
     Text(
-        video.youtubeChannelName ?: "Channel",
+        channelName ?: "Channel",
         color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold
     )
     Spacer(modifier = Modifier.height(10.dp))

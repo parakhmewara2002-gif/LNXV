@@ -157,6 +157,8 @@ fun BoxScope.PlayerSidePanel(
     dimBackground: Boolean = true,
     /** Portrait: max panel height as a fraction of the screen. Landscape: panel width as a fraction. */
     sizeFraction: Float? = null,
+    /** Portrait only: use exactly [sizeFraction] of the screen height instead of wrapping the content. */
+    fixedHeight: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     BackHandler(enabled = visible) { onDismiss() }
@@ -221,14 +223,18 @@ fun BoxScope.PlayerSidePanel(
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 PanelSurface(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = screenH * (sizeFraction ?: 0.8f)),
+                    modifier = if (fixedHeight && sizeFraction != null) {
+                        Modifier.fillMaxWidth().height(screenH * sizeFraction)
+                    } else {
+                        Modifier.fillMaxWidth().heightIn(max = screenH * (sizeFraction ?: 0.8f))
+                    },
                     shape = shape,
                     title = title,
                     icon = icon,
                     onDismiss = onDismiss,
                     backdrop = backdrop,
                     geometry = null,
-                    fillHeight = false,
+                    fillHeight = fixedHeight,
                     content = content
                 )
             }

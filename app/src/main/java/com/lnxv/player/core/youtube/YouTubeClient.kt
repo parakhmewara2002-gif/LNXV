@@ -319,6 +319,45 @@ object YouTubeClient {
         return CommentPage(out, next)
     }
 
+    private fun findObject(node: Any?, key: String): JSONObject? {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject(key)?.let { return it }
+                val keys = node.keys()
+                while (keys.hasNext()) findObject(node.opt(keys.next()), key)?.let { return it }
+            }
+            is org.json.JSONArray -> for (i in 0 until node.length()) findObject(node.opt(i), key)?.let { return it }
+        }
+        return null
+    }
+
+    private fun firstChannelBrowseId(node: Any?): String? {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("browseEndpoint")?.optString("browseId")?.takeIf { it.startsWith("UC") }?.let { return it }
+                val keys = node.keys()
+                while (keys.hasNext()) firstChannelBrowseId(node.opt(keys.next()))?.let { return it }
+            }
+            is org.json.JSONArray -> for (i in 0 until node.length()) firstChannelBrowseId(node.opt(i))?.let { return it }
+        }
+        return null
+    }
+
+    /** (channelId, channelName) of the channel that published [videoId]; for videos opened from a pasted link. */
+    suspend fun videoOwner(videoId: String): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        try {
+            val root = postNext(JSONObject().put("context", webContext()).put("videoId", videoId))
+            val owner = findObject(root, "videoOwnerRenderer")
+            var id = owner?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
+            val name = textOf(owner?.optJSONObject("title"))
+            if (!id.startsWith("UC")) id = firstChannelBrowseId(root).orEmpty()
+            if (!id.startsWith("UC")) return@withContext Result.failure(Exception("Channel not found"))
+            Result.success(id to name)
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Could not look up the channel"))
+        }
+    }
+
     private suspend fun commentsWithoutKey(videoId: String, continuation: String?): Result<CommentPage> =
         withContext(Dispatchers.IO) {
             try {
