@@ -56,8 +56,9 @@ fun LNXVNavigationHost(navController: NavHostController) {
             }
         }
     }
-    val reduce = com.lnxv.player.core.design.LocalReduceMotion.current ||
-        com.lnxv.player.core.design.LocalReduceEffects.current
+    // Only the system "animations off" switch snaps transitions. "Reduce effects" (blur/glass) must not: on phones
+    // the app classes as low-end it used to turn every push/pop into an instant switch.
+    val reduce = com.lnxv.player.core.design.LocalReduceMotion.current
     // Short fixed-length tweens with a smooth decelerating curve. Springs have a long tail that keeps the (blur/glass
     // heavy) screens animating for ~600 ms, and fading a whole screen forces an offscreen layer every frame, which
     // is what made push/pop stutter. Slides are plain translations (cheap); only player routes fade.

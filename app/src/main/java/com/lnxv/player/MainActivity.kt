@@ -171,7 +171,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 )
                 LNXVTheme(darkTheme = darkTheme, amoled = p.isAmoled, dynamicColor = p.dynamicColor, reduceEffects = reduce, glassProfile = glassProfile) {
                     androidx.compose.runtime.CompositionLocalProvider(
-                        com.lnxv.player.core.design.LocalReduceMotion provides (reduce || systemAnimationsDisabled())
+                        com.lnxv.player.core.design.LocalReduceMotion provides systemAnimationsDisabled()
                     ) {
                         LNXVNavigationHost(navController = navController)
                     }
