@@ -525,7 +525,7 @@ topBar = {
                     )
                     .liquidGlassSurface(
                         shape = barShape,
-                        backgroundColor = if (flatBars) appColors.barFill else appColors.barFill.copy(alpha = if (lensOn) 0.30f else 0.55f),
+                        backgroundColor = if (flatBars) appColors.barFill else appColors.barFill.copy(alpha = if (lensOn) 0.55f else 0.8f),
                         borderColor = appColors.glassBorder,
                         borderWidth = 1.dp
                     )
@@ -536,7 +536,7 @@ topBar = {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f, fill = false)) {
                         Text(
                             text = "LNXV",
                             color = appColors.textPrimary,
@@ -549,11 +549,17 @@ topBar = {
                             color = appColors.textTertiary,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 1.4.sp
+                            letterSpacing = 1.4.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                    IosPill(hazeState = null) {
-                        val pillIconSize = 36.dp
+                    IosPill(hazeState = null, modifier = Modifier.padding(start = 8.dp)) {
+                        // The title block needs ~140dp and the bar has 34dp of side padding: share what is left
+                        // between the icons instead of letting the last one (settings) be clipped.
+                        val iconCount = 6 + (if (recycleBinOn) 1 else 0)
+                        val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                        val pillIconSize = ((screenW - 34 - 140 - 8 - 8) / iconCount).dp.coerceIn(24.dp, 36.dp)
                         IosPillIcon(Icons.Default.Search, "Search", { isSearchExpanded = !isSearchExpanded }, size = pillIconSize)
                         if (recycleBinOn) {
                             IosPillIcon(Icons.Default.Delete, androidx.compose.ui.res.stringResource(com.lnxv.player.R.string.trash_title), { showTrash = true }, size = pillIconSize)

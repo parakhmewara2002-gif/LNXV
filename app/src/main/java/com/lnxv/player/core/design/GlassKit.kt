@@ -344,7 +344,7 @@ fun IosTabBar(
             .glassBlur(hazeState, CircleShape)
             .liquidGlassSurface(
                 shape = CircleShape,
-                backgroundColor = if (backdropHandled) appColors.barFill.copy(alpha = 0.32f) else if (blurred) appColors.barFill.copy(alpha = 0.6f) else appColors.barFill,
+                backgroundColor = if (backdropHandled) appColors.barFill.copy(alpha = 0.5f) else if (blurred) appColors.barFill.copy(alpha = 0.75f) else appColors.barFill,
                 borderColor = appColors.glassBorder
             )
             .padding(4.dp)

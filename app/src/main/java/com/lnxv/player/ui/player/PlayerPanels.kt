@@ -673,16 +673,20 @@ fun SubtitleBottomSheet(
     if (canDelay) {
         Spacer(modifier = Modifier.height(8.dp))
         val shape = RoundedCornerShape(16.dp)
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(RowIdle)
                 .border(1.dp, RowIdleBorder, shape)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            // Label and value share one line; the four step buttons get their own full-width row of equal cells.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text("Subtitle delay", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Text(
                     text = (if (delayMs >= 0) "+" else "-") + "%.1f".format(kotlin.math.abs(delayMs) / 1000f) + " s",
@@ -691,13 +695,13 @@ fun SubtitleBottomSheet(
                     fontWeight = FontWeight.SemiBold
                 )
             }
-            DelayStepButton(label = "− 0.5s", onClick = { onDelayChange(-500L) })
-            Spacer(modifier = Modifier.width(6.dp))
-            DelayStepButton(label = "− 0.1s", onClick = { onDelayChange(-100L) })
-            Spacer(modifier = Modifier.width(6.dp))
-            DelayStepButton(label = "+ 0.1s", onClick = { onDelayChange(100L) })
-            Spacer(modifier = Modifier.width(6.dp))
-            DelayStepButton(label = "+ 0.5s", onClick = { onDelayChange(500L) })
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                DelayStepButton(label = "− 0.5s", modifier = Modifier.weight(1f), onClick = { onDelayChange(-500L) })
+                DelayStepButton(label = "− 0.1s", modifier = Modifier.weight(1f), onClick = { onDelayChange(-100L) })
+                DelayStepButton(label = "+ 0.1s", modifier = Modifier.weight(1f), onClick = { onDelayChange(100L) })
+                DelayStepButton(label = "+ 0.5s", modifier = Modifier.weight(1f), onClick = { onDelayChange(500L) })
+            }
         }
         Spacer(modifier = Modifier.height(10.dp))
         Text(
@@ -728,16 +732,16 @@ fun SubtitleBottomSheet(
 }
 
 @Composable
-private fun DelayStepButton(label: String, onClick: () -> Unit) {
+private fun DelayStepButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .bouncyClickable(0.94f) { onClick() }
             .clip(RoundedCornerShape(12.dp))
             .background(NeonCyan.copy(alpha = 0.18f))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 6.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = NeonCyan, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = NeonCyan, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
