@@ -457,7 +457,15 @@ fun PlayerScreen(
                             // The mobile watch page is the only YouTube surface that plays on this network
                             // (the /embed endpoint answers with error 152). Its own fullscreen button still works
                             // through WebChromeClient above, which gives a clean full-screen player.
+                            tag = yId
                             loadUrl("https://m.youtube.com/watch?v=$yId")
+                        }
+                    },
+                    // Picking another video (e.g. from the Channel panel) must load it into this same WebView.
+                    update = { view ->
+                        if (view.tag != yId && yId.isNotEmpty()) {
+                            view.tag = yId
+                            view.loadUrl("https://m.youtube.com/watch?v=$yId")
                         }
                     }
                 )
