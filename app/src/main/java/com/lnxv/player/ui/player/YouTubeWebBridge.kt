@@ -182,7 +182,7 @@ class YouTubeWebBridge {
             durationMs = o.optLong("d"),
             bufferedMs = o.optLong("b"),
             speed = o.optDouble("r", 1.0).toFloat(),
-            isBuffering = o.optBoolean("w"),
+            isBuffering = o.optBoolean("w") || o.optBoolean("x"),
             isEnded = o.optBoolean("e")
         )
         if (applied != _active.value) _active.value = applied
@@ -242,7 +242,7 @@ class YouTubeWebBridge {
               Object.defineProperty(document,'visibilityState',{configurable:true,get:function(){return 'visible';}});}catch(x){}
             ['visibilitychange','webkitvisibilitychange'].forEach(function(t){
               window.addEventListener(t,function(e){e.stopImmediatePropagation();},true);});
-            var applied=false,n=0,sbSent=false;
+            var applied=false,n=0,sbSent=false,inAd=false,savedRate=1,savedMuted=false;
             function V(){return document.querySelector('video');}
             function layout(el){
               if(!document.getElementById('lnxv-style')){
@@ -269,6 +269,18 @@ class YouTubeWebBridge {
               if(!sbSent){try{var sb=((window.ytInitialPlayerResponse||{}).storyboards||{}).playerStoryboardSpecRenderer;
                 if(sb&&sb.spec){sbSent=true;LNXVBridge.onStoryboard(sb.spec);}}catch(x){}}
               var el=V();if(!el)return;
+              // An ad that still got through (server-stitched ads): press Skip and run the ad to its end at once.
+              var pl=document.getElementById('movie_player')||document.querySelector('.html5-video-player');
+              var ad=!!(pl&&pl.classList&&(pl.classList.contains('ad-showing')||pl.classList.contains('ad-interrupting')));
+              if(ad){
+                if(!inAd){inAd=true;savedRate=el.playbackRate||1;savedMuted=el.muted;}
+                try{var sk=document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button,.ytp-ad-skip-button-modern');
+                  if(sk)(sk.closest('button')||sk).click();}catch(x){}
+                try{el.muted=true;el.playbackRate=16;
+                  if(isFinite(el.duration)&&el.duration>0&&el.currentTime<el.duration-0.2)el.currentTime=el.duration-0.1;}catch(x){}
+              }else if(inAd){
+                inAd=false;try{el.playbackRate=savedRate;el.muted=savedMuted;}catch(x){}
+              }
               var d=el.duration,fin=isFinite(d)&&d>0;
               if(!applied&&el.readyState>=1&&fin){applied=true;}
               // YouTube starts autoplay muted and keeps its own mute flag: clear both, for the first few seconds.
@@ -280,7 +292,7 @@ class YouTubeWebBridge {
               var b=0;try{if(el.buffered.length)b=el.buffered.end(el.buffered.length-1);}catch(x){}
               try{LNXVBridge.onState(JSON.stringify({a:applied,p:!el.paused&&!el.ended,
                 t:Math.round(el.currentTime*1000),d:fin?Math.round(d*1000):0,b:Math.round(b*1000),
-                r:el.playbackRate,w:(el.readyState<3&&!el.paused),e:el.ended}));}catch(x){}
+                r:el.playbackRate,w:(el.readyState<3&&!el.paused),e:el.ended,x:inAd}));}catch(x){}
               if(n%8==0){var p=document.getElementById('movie_player')||document.querySelector('.html5-video-player');
                 if(p&&p.getAvailableQualityLevels){try{LNXVBridge.onQualities(JSON.stringify(
                   {l:p.getAvailableQualityLevels(),c:p.getPlaybackQuality()}));}catch(x){}}}

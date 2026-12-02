@@ -394,6 +394,7 @@ fun PlayerScreen(
                             settings.databaseEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
                             viewModel.webBridge.attach(this)
+                            YouTubeAdBlock.install(this)
                             settings.userAgentString = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
                             setBackgroundColor(android.graphics.Color.BLACK)
                             webChromeClient = object : android.webkit.WebChromeClient() {
@@ -422,6 +423,12 @@ fun PlayerScreen(
                             webViewClient = object : android.webkit.WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?): Boolean {
                                     return false
+                                }
+
+                                override fun onPageStarted(view: android.webkit.WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                                    super.onPageStarted(view, url, favicon)
+                                    // Older WebViews cannot inject before the page's scripts: best effort right at page start.
+                                    if (!YouTubeAdBlock.documentStartSupported) view.evaluateJavascript(YouTubeAdBlock.SCRIPT, null)
                                 }
 
                                 override fun onPageFinished(view: android.webkit.WebView, url: String) {

@@ -162,6 +162,8 @@ dependencies {
     // Real backdrop blur (RenderEffect on Android 12+, translucent fallback below). Used on one bar only.
     implementation(libs.haze)
     implementation("androidx.profileinstaller:profileinstaller:1.3.1")
+    // Document-start script injection for the YouTube page player (WebViewCompat.addDocumentStartJavaScript).
+    implementation("androidx.webkit:webkit:1.11.0")
     implementation(libs.koin.android)
     implementation(libs.koin.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
