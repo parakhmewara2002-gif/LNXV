@@ -201,30 +201,27 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         lifecycleScope.launch {
             val urlString = uri.toString()
             if (com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(urlString)) {
-                val res = com.lnxv.player.core.youtube.YouTubeClient.resolve(urlString, this@MainActivity)
-                res.onSuccess { stream ->
-                    app.transientVideo = VideoItem(
-                        id = LNXVApplication.TRANSIENT_VIDEO_ID,
-                        title = stream.title,
-                        uri = Uri.parse(stream.videoUrl),
-                        path = stream.videoUrl,
-                        durationMs = stream.durationMs,
-                        sizeBytes = 0L,
-                        width = stream.width,
-                        height = stream.height,
-                        mimeType = "video/mp4",
-                        dateAddedSec = System.currentTimeMillis() / 1000,
-                        folderPath = "YouTube",
-                        folderName = "YouTube"
-                    )
+                val yt = com.lnxv.player.core.youtube.YouTubeClient
+                val id = yt.extractVideoId(urlString)
+                fun open(item: VideoItem) {
+                    app.transientVideo = item
                     app.pendingOpenVideoId.value = LNXVApplication.TRANSIENT_VIDEO_ID
-                }.onFailure { err ->
-                    android.widget.Toast.makeText(
-                        this@MainActivity,
-                        err.message ?: "Failed to open YouTube link",
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
                 }
+                if (id != null && yt.directRecentlyBlocked()) {
+                    open(com.lnxv.player.core.youtube.YouTubeItems.web(id))
+                    return@launch
+                }
+                yt.resolve(urlString, this@MainActivity)
+                    .onSuccess { stream -> open(com.lnxv.player.core.youtube.YouTubeItems.fromStream(stream, id)) }
+                    .onFailure { err ->
+                        if (id != null) {
+                            open(com.lnxv.player.core.youtube.YouTubeItems.web(id))
+                        } else {
+                            android.widget.Toast.makeText(
+                                this@MainActivity, err.message ?: "Failed to open YouTube link", android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                 return@launch
             }
 

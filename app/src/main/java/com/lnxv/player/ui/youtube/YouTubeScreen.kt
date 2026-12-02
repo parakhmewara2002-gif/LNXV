@@ -174,19 +174,13 @@ fun YouTubeScreen(
                     youtubeChannelName = item.channel
                 )
                 session.pendingOpenVideoId.value = LNXVApplication.TRANSIENT_VIDEO_ID
-            }.onFailure { err ->
+            }.onFailure {
                 resolvingId = null
-                // Never fall back to the embed WebView: embed-disabled videos fail there with "error 152-4". Hand the
-                // video to the YouTube app/browser instead of showing a broken black player.
-                Toast.makeText(context, err.message ?: "This video cannot be played in-app", Toast.LENGTH_LONG).show()
-                runCatching {
-                    context.startActivity(
-                        android.content.Intent(
-                            android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse("https://www.youtube.com/watch?v=${item.videoId}")
-                        )
-                    )
-                }
+                // The direct stream could not be resolved: play the watch page itself, driven by LNXV's controls.
+                session.transientVideo = com.lnxv.player.core.youtube.YouTubeItems.web(
+                    item.videoId, item.title, item.channelId, item.channel
+                )
+                session.pendingOpenVideoId.value = LNXVApplication.TRANSIENT_VIDEO_ID
             }
         }
     }

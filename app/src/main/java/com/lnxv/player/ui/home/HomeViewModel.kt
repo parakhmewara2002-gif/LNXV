@@ -355,32 +355,30 @@ class HomeViewModel(
     fun openStream(rawUrl: String, remember: Boolean = true): String? {
         val trimmed = rawUrl.trim()
         if (com.lnxv.player.core.youtube.YouTubeClient.isYouTubeUrl(trimmed)) {
+            val yt = com.lnxv.player.core.youtube.YouTubeClient
+            val id = yt.extractVideoId(trimmed)
+            if (remember) rememberStream(trimmed)
+            fun open(item: VideoItem) {
+                session.transientVideo = item
+                session.pendingOpenVideoId.value = LNXVApplication.TRANSIENT_VIDEO_ID
+            }
+            // Direct streams are refused on this network: open the page-driven player straight away.
+            if (id != null && yt.directRecentlyBlocked()) {
+                open(com.lnxv.player.core.youtube.YouTubeItems.web(id))
+                return null
+            }
             viewModelScope.launch {
-                val res = com.lnxv.player.core.youtube.YouTubeClient.resolve(trimmed, getApplication())
-                res.onSuccess { stream ->
-                    if (remember) rememberStream(trimmed)
-                    session.transientVideo = VideoItem(
-                        id = LNXVApplication.TRANSIENT_VIDEO_ID,
-                        title = stream.title,
-                        uri = android.net.Uri.parse(stream.videoUrl),
-                        path = stream.videoUrl,
-                        durationMs = stream.durationMs,
-                        sizeBytes = 0L,
-                        width = stream.width,
-                        height = stream.height,
-                        mimeType = "video/mp4",
-                        dateAddedSec = System.currentTimeMillis() / 1000,
-                        folderPath = "YouTube",
-                        folderName = "YouTube"
-                    )
-                    session.pendingOpenVideoId.value = LNXVApplication.TRANSIENT_VIDEO_ID
-                }.onFailure { err ->
-                    android.widget.Toast.makeText(
-                        getApplication(),
-                        err.message ?: "Failed to open YouTube video",
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
-                }
+                yt.resolve(trimmed, getApplication())
+                    .onSuccess { stream -> open(com.lnxv.player.core.youtube.YouTubeItems.fromStream(stream, id)) }
+                    .onFailure { err ->
+                        if (id != null) {
+                            open(com.lnxv.player.core.youtube.YouTubeItems.web(id))
+                        } else {
+                            android.widget.Toast.makeText(
+                                getApplication(), err.message ?: "Failed to open YouTube video", android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
             }
             return null
         }
