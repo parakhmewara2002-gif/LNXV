@@ -373,6 +373,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (!app.isPlayerInitialized) return
         // Only auto-enter PiP from the video screen, and only if the user enabled it
         if (!app.playerManager.isVideoScreenActive || !autoPipEnabled) return
+        // YouTube played through the web page: the ExoPlayer is idle, the page's video is what is playing.
+        if (com.lnxv.player.ui.player.YouTubeWebBridge.live?.isPlayingNow == true && PipManager.isPipSupported(this)) {
+            PipManager.enterPipMode(this, 16, 9)
+            return
+        }
         val player = app.playerManager.exoPlayer
         if (player.isPlaying && PipManager.isPipSupported(this)) {
             val format = player.videoFormat
@@ -394,8 +399,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (isInPictureInPictureMode) {
             // PiP window was dismissed by the user: stop playback completely
             manager.stopPlayback()
+            com.lnxv.player.ui.player.YouTubeWebBridge.live?.pause()
         } else if (!backgroundPlayEnabled && !manager.audioOnly.value) {
             manager.pause()
+            com.lnxv.player.ui.player.YouTubeWebBridge.live?.pause()
         }
     }
 

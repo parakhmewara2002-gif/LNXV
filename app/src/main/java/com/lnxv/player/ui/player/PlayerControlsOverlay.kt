@@ -311,11 +311,19 @@ private fun ScrubSection(
         if (previewEligible && video != null) ScrubThumbnailer(context.applicationContext, video.uri) else null
     }
     DisposableEffect(thumbnailer) { onDispose { thumbnailer?.release() } }
+    // YouTube played through the web page: previews come from the page's storyboard sprite sheets.
+    val webActive by viewModel.webBridge.active.collectAsState()
+    val storyboard by viewModel.webBridge.storyboard.collectAsState()
+    val storyThumb = remember(storyboard, duration, webActive) {
+        if (webActive) storyboard?.let { StoryboardThumbnailer(it, duration) } else null
+    }
+    DisposableEffect(storyThumb) { onDispose { storyThumb?.release() } }
+    val preview: FramePreview? = storyThumb ?: thumbnailer
     val previewFraction = dragFraction
-    if (previewFraction != null && thumbnailer != null) {
+    if (previewFraction != null && preview != null) {
         val previewMs = SeekMath.fractionToPosition(previewFraction, duration)
-        LaunchedEffect(previewMs / 1000L) { thumbnailer.request(previewMs) }
-        val bmp by thumbnailer.frame.collectAsState()
+        LaunchedEffect(previewMs / 1000L) { preview.request(previewMs) }
+        val bmp by preview.frame.collectAsState()
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Box(
                 modifier = Modifier

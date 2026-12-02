@@ -112,6 +112,23 @@ class PlayerViewModel(
         }.stateIn(viewModelScope, SharingStarted.Eagerly, playerManager.positionMs.value)
 
     init {
+        // YouTube playing through the page with "background playback" on: keep the process alive in the background.
+        viewModelScope.launch {
+            combine(
+                webBridge.active,
+                webBridge.state.map { it.isPlaying }.distinctUntilChanged(),
+                userPrefs.map { it.isBackgroundPlayEnabled }.distinctUntilChanged()
+            ) { active, playing, bg -> active && playing && bg }
+                .distinctUntilChanged()
+                .collect { on ->
+                    val app = getApplication<Application>()
+                    if (on) {
+                        com.lnxv.player.playback.service.YouTubeBackgroundService.start(app)
+                    } else {
+                        com.lnxv.player.playback.service.YouTubeBackgroundService.stop(app)
+                    }
+                }
+        }
         // The page's own quality levels feed the normal quality menu while the web player is bridged.
         viewModelScope.launch {
             combine(webBridge.qualities, webBridge.active) { q, a -> q to a }.collect { (q, active) ->

@@ -47,6 +47,13 @@ class YouTubeWebBridge {
     val qualities: StateFlow<Pair<List<String>, String>> = _qualities.asStateFlow()
 
     /** (channelId, channelName) read from the watch page itself (ytInitialPlayerResponse.videoDetails). */
+    private val _storyboard = MutableStateFlow<String?>(null)
+
+    /** Storyboard spec of the playing video (seek-bar preview frames), read from the watch page. */
+    val storyboard: StateFlow<String?> = _storyboard.asStateFlow()
+
+    val isPlayingNow: Boolean get() = _active.value && _state.value.isPlaying
+
     private val _channel = MutableStateFlow<Pair<String, String>?>(null)
     val channel: StateFlow<Pair<String, String>?> = _channel.asStateFlow()
 
@@ -60,11 +67,13 @@ class YouTubeWebBridge {
     private var savedSpeed: Float? = null
 
     fun attach(view: WebView) {
+        live = this
         webView = view
         view.addJavascriptInterface(this, "LNXVBridge")
     }
 
     fun detach() {
+        if (live === this) live = null
         webView = null
         _active.value = false
     }
@@ -78,6 +87,7 @@ class YouTubeWebBridge {
         _state.value = WebVideoState()
         _qualities.value = emptyList<String>() to ""
         _channel.value = null
+        _storyboard.value = null
     }
 
     /** Injects the reporting script; safe to call on every page load (the script guards itself). */
@@ -167,6 +177,11 @@ class YouTubeWebBridge {
     }
 
     @JavascriptInterface
+    fun onStoryboard(spec: String) {
+        if (spec.isNotBlank()) _storyboard.value = spec
+    }
+
+    @JavascriptInterface
     fun onChannel(id: String, name: String) {
         if (id.startsWith("UC")) _channel.value = id to name
     }
@@ -184,6 +199,10 @@ class YouTubeWebBridge {
     }
 
     companion object {
+        /** The bridge whose page is on screen right now (for PiP / background-audio decisions in the activity). */
+        @Volatile
+        var live: YouTubeWebBridge? = null
+
         /** Height in pixels for YouTube's quality names; null for names that are not a fixed resolution. */
         fun heightOf(name: String): Int? = when (name) {
             "highres" -> 4320
@@ -205,7 +224,13 @@ class YouTubeWebBridge {
 
         private val DRIVER_JS = """
             if(window.__lnxv)return;window.__lnxv=1;
-            var applied=false,n=0;
+            // Keep playing when the app goes to the background: tell the page it is always visible.
+            try{Object.defineProperty(document,'hidden',{configurable:true,get:function(){return false;}});
+              Object.defineProperty(document,'webkitHidden',{configurable:true,get:function(){return false;}});
+              Object.defineProperty(document,'visibilityState',{configurable:true,get:function(){return 'visible';}});}catch(x){}
+            ['visibilitychange','webkitvisibilitychange'].forEach(function(t){
+              window.addEventListener(t,function(e){e.stopImmediatePropagation();},true);});
+            var applied=false,n=0,sbSent=false;
             function V(){return document.querySelector('video');}
             function layout(el){
               if(!document.getElementById('lnxv-style')){
@@ -229,6 +254,8 @@ class YouTubeWebBridge {
             setInterval(function(){
               if(!chSent){try{var vd=(window.ytInitialPlayerResponse||{}).videoDetails;
                 if(vd&&vd.channelId){chSent=true;LNXVBridge.onChannel(vd.channelId,vd.author||'');}}catch(x){}}
+              if(!sbSent){try{var sb=((window.ytInitialPlayerResponse||{}).storyboards||{}).playerStoryboardSpecRenderer;
+                if(sb&&sb.spec){sbSent=true;LNXVBridge.onStoryboard(sb.spec);}}catch(x){}}
               var el=V();if(!el)return;
               var d=el.duration,fin=isFinite(d)&&d>0;
               if(!applied&&el.readyState>=1&&fin){applied=true;el.muted=false;}

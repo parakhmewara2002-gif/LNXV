@@ -24,7 +24,7 @@ import java.util.concurrent.Executors
  *  - [frame] always keeps the last decoded bitmap, so the preview never flashes blank between steps,
  *  - small LRU of decoded seconds.
  */
-class ScrubThumbnailer(private val context: Context, private val uri: Uri) {
+class ScrubThumbnailer(private val context: Context, private val uri: Uri) : FramePreview {
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "scrub-thumb").apply { isDaemon = true } }
     private val scope = CoroutineScope(executor.asCoroutineDispatcher())
     private val cache = LruCache<Long, Bitmap>(48)
@@ -33,9 +33,9 @@ class ScrubThumbnailer(private val context: Context, private val uri: Uri) {
     private var job: Job? = null
 
     private val _frame = MutableStateFlow<Bitmap?>(null)
-    val frame: StateFlow<Bitmap?> = _frame
+    override val frame: StateFlow<Bitmap?> = _frame
 
-    fun request(positionMs: Long) {
+    override fun request(positionMs: Long) {
         if (failed) return
         val second = (positionMs / 1000L).coerceAtLeast(0L)
         cache.get(second)?.let { _frame.value = it; return }
@@ -63,7 +63,7 @@ class ScrubThumbnailer(private val context: Context, private val uri: Uri) {
     }
 
     /** Cancels pending work and releases the retriever after any in-flight decode has finished (on the worker thread). */
-    fun release() {
+    override fun release() {
         job?.cancel()
         executor.execute { runCatching { retriever?.release() }; retriever = null }
         executor.shutdown()

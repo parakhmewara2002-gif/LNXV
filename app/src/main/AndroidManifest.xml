@@ -97,6 +97,11 @@
 
         <!-- Media3 Background Playback Service -->
         <service
+            android:name=".playback.service.YouTubeBackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <service
             android:name=".playback.service.LNXVPlaybackService"
             android:foregroundServiceType="mediaPlayback"
             android:exported="false">
