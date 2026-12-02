@@ -394,7 +394,7 @@ fun PlayerScreen(
                             settings.databaseEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
                             viewModel.webBridge.attach(this)
-                            settings.userAgentString = "Mozilla/5.0 (Linux; Android 11; TECNO CG7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                            settings.userAgentString = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
                             setBackgroundColor(android.graphics.Color.BLACK)
                             webChromeClient = object : android.webkit.WebChromeClient() {
                                 override fun onShowCustomView(view: android.view.View, callback: CustomViewCallback) {
@@ -458,14 +458,14 @@ fun PlayerScreen(
                             // (the /embed endpoint answers with error 152). Its own fullscreen button still works
                             // through WebChromeClient above, which gives a clean full-screen player.
                             tag = yId
-                            loadUrl("https://m.youtube.com/watch?v=$yId")
+                            loadUrl("https://www.youtube.com/watch?v=$yId")
                         }
                     },
                     // Picking another video (e.g. from the Channel panel) must load it into this same WebView.
                     update = { view ->
                         if (view.tag != yId && yId.isNotEmpty()) {
                             view.tag = yId
-                            view.loadUrl("https://m.youtube.com/watch?v=$yId")
+                            view.loadUrl("https://www.youtube.com/watch?v=$yId")
                         }
                     }
                 )

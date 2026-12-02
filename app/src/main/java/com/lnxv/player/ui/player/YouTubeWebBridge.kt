@@ -47,6 +47,11 @@ class YouTubeWebBridge {
     val qualities: StateFlow<Pair<List<String>, String>> = _qualities.asStateFlow()
 
     /** (channelId, channelName) read from the watch page itself (ytInitialPlayerResponse.videoDetails). */
+    private val _locked = MutableStateFlow<String?>(null)
+
+    /** Quality the user picked from the menu (YouTube's spelling), or null while the page chooses (Auto). */
+    val locked: StateFlow<String?> = _locked.asStateFlow()
+
     private val _storyboard = MutableStateFlow<String?>(null)
 
     /** Storyboard spec of the playing video (seek-bar preview frames), read from the watch page. */
@@ -88,6 +93,7 @@ class YouTubeWebBridge {
         _qualities.value = emptyList<String>() to ""
         _channel.value = null
         _storyboard.value = null
+        _locked.value = null
     }
 
     /** Injects the reporting script; safe to call on every page load (the script guards itself). */
@@ -148,6 +154,12 @@ class YouTubeWebBridge {
     /** [name] is YouTube's own spelling ("hd1080", "large", ...); anything else is ignored. */
     fun setQuality(name: String) {
         if (!name.matches(Regex("[a-z0-9]{3,12}"))) return
+        if (name == "auto") {
+            _locked.value = null
+            run("$GET_P if(p&&p.setPlaybackQualityRange){p.setPlaybackQualityRange('tiny','highres');}")
+            return
+        }
+        _locked.value = name
         run(
             "$GET_P " +
                 "if(p&&p.setPlaybackQualityRange){p.setPlaybackQualityRange('$name','$name');}" +
@@ -258,7 +270,12 @@ class YouTubeWebBridge {
                 if(sb&&sb.spec){sbSent=true;LNXVBridge.onStoryboard(sb.spec);}}catch(x){}}
               var el=V();if(!el)return;
               var d=el.duration,fin=isFinite(d)&&d>0;
-              if(!applied&&el.readyState>=1&&fin){applied=true;el.muted=false;}
+              if(!applied&&el.readyState>=1&&fin){applied=true;}
+              // YouTube starts autoplay muted and keeps its own mute flag: clear both, for the first few seconds.
+              if(applied&&n<40){try{var pp=document.getElementById('movie_player')||document.querySelector('.html5-video-player');
+                if(pp){if(pp.isMuted&&pp.isMuted()&&pp.unMute)pp.unMute();
+                  if(pp.getVolume&&pp.setVolume&&pp.getVolume()<100)pp.setVolume(100);}}catch(x){}
+                el.muted=false;if(el.volume<1)el.volume=1;}
               if(applied&&n%4==0)layout(el);
               var b=0;try{if(el.buffered.length)b=el.buffered.end(el.buffered.length-1);}catch(x){}
               try{LNXVBridge.onState(JSON.stringify({a:applied,p:!el.paused&&!el.ended,

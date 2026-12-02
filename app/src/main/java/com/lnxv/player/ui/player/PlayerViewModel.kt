@@ -131,26 +131,31 @@ class PlayerViewModel(
         }
         // The page's own quality levels feed the normal quality menu while the web player is bridged.
         viewModelScope.launch {
-            combine(webBridge.qualities, webBridge.active) { q, a -> q to a }.collect { (q, active) ->
-                if (!active) return@collect
-                val (levels, current) = q
-                playerManager.setVideoQualityOverrides(
-                    levels.mapNotNull { name ->
-                        YouTubeWebBridge.heightOf(name)?.let { h ->
-                            com.lnxv.player.core.model.VideoQualityInfo(
-                                id = "ytweb_$name",
-                                width = h * 16 / 9,
-                                height = h,
-                                bitrate = 0,
-                                frameRate = 0f,
-                                label = "${h}p",
-                                isSelected = name == current,
-                                isAuto = false
-                            )
+            combine(webBridge.qualities, webBridge.active, webBridge.locked) { q, a, l -> Triple(q, a, l) }
+                .collect { (q, active, locked) ->
+                    if (!active) return@collect
+                    val levels = q.first
+                    val auto = com.lnxv.player.core.model.VideoQualityInfo(
+                        id = "ytweb_auto", width = 0, height = 0, bitrate = 0, frameRate = 0f,
+                        label = "Auto", isSelected = locked == null, isAuto = true
+                    )
+                    playerManager.setVideoQualityOverrides(
+                        listOf(auto) + levels.mapNotNull { name ->
+                            YouTubeWebBridge.heightOf(name)?.let { h ->
+                                com.lnxv.player.core.model.VideoQualityInfo(
+                                    id = "ytweb_$name",
+                                    width = h * 16 / 9,
+                                    height = h,
+                                    bitrate = 0,
+                                    frameRate = 0f,
+                                    label = "${h}p",
+                                    isSelected = name == locked,
+                                    isAuto = false
+                                )
+                            }
                         }
-                    }
-                )
-            }
+                    )
+                }
         }
     }
     val audioTracks: StateFlow<List<AudioTrackInfo>> = playerManager.audioTracks

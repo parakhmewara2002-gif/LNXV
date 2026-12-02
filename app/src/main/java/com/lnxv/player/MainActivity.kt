@@ -387,6 +387,60 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         }
     }
 
+    // ---- Picture-in-picture controls (back 10 s / play-pause / forward 10 s on the floating window) --------------
+    private val pipHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var pipLastPlaying: Boolean? = null
+    private var pipReceiverRegistered = false
+
+    private val pipReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+            val web = com.lnxv.player.ui.player.YouTubeWebBridge.live?.takeIf { it.active.value }
+            val manager = (application as LNXVApplication).playerManager
+            when (intent?.getIntExtra(PipManager.EXTRA_CONTROL, 0)) {
+                PipManager.CONTROL_TOGGLE -> if (web != null) web.togglePlay() else manager.togglePlayPause()
+                PipManager.CONTROL_BACK -> if (web != null) web.seekBy(-10_000L) else manager.seekRelative(-10_000L)
+                PipManager.CONTROL_FORWARD -> if (web != null) web.seekBy(10_000L) else manager.seekRelative(10_000L)
+            }
+        }
+    }
+
+    private fun isPipPlaying(): Boolean {
+        val web = com.lnxv.player.ui.player.YouTubeWebBridge.live?.takeIf { it.active.value }
+        return web?.isPlayingNow ?: (application as LNXVApplication).playerManager.exoPlayer.isPlaying
+    }
+
+    private val pipTicker = object : Runnable {
+        override fun run() {
+            if (!isInPictureInPictureMode) return
+            val playing = isPipPlaying()
+            if (playing != pipLastPlaying && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                pipLastPlaying = playing
+                runCatching { setPictureInPictureParams(PipManager.buildParams(this@MainActivity, 16, 9, playing)) }
+            }
+            pipHandler.postDelayed(this, 500L)
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            if (!pipReceiverRegistered) {
+                ContextCompat.registerReceiver(
+                    this, pipReceiver, android.content.IntentFilter(PipManager.ACTION_CONTROL), ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                pipReceiverRegistered = true
+            }
+            pipLastPlaying = null
+            pipHandler.post(pipTicker)
+        } else {
+            pipHandler.removeCallbacks(pipTicker)
+            if (pipReceiverRegistered) {
+                runCatching { unregisterReceiver(pipReceiver) }
+                pipReceiverRegistered = false
+            }
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         val app = application as LNXVApplication

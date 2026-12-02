@@ -77,14 +77,15 @@ fun YouTubeScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<YouTubeClient.SearchItem>>(emptyList()) }
+    val yt = session.youtube
+    var query by yt::query
+    var results by yt::results
     var isLoading by remember { mutableStateOf(false) }
     var resolvingId by remember { mutableStateOf<String?>(null) }
     var showSignInDialog by remember { mutableStateOf(false) }
-    var channelId by remember { mutableStateOf<String?>(null) }
-    var channelName by remember { mutableStateOf("") }
-    var channelResults by remember { mutableStateOf<List<YouTubeClient.SearchItem>>(emptyList()) }
+    var channelId by yt::channelId
+    var channelName by yt::channelName
+    var channelResults by yt::channelResults
     var channelLoading by remember { mutableStateOf(false) }
 
     fun openChannel(id: String, name: String) {
@@ -112,10 +113,13 @@ fun YouTubeScreen(
             isLoading = false
             return@LaunchedEffect
         }
+        // Coming back from the player: these results are already on screen, do not search again.
+        if (q == yt.searchedQuery && results.isNotEmpty()) return@LaunchedEffect
         delay(350)
         isLoading = true
         YouTubeClient.search(q).onSuccess { list ->
             results = list
+            yt.searchedQuery = q
             isLoading = false
         }.onFailure { err ->
             isLoading = false
@@ -269,6 +273,7 @@ fun YouTubeScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = yt.channelListState,
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
@@ -306,6 +311,7 @@ fun YouTubeScreen(
                 }
             } else {
                 LazyColumn(
+                    state = yt.listState,
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
