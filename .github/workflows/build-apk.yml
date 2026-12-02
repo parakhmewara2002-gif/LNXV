@@ -209,6 +209,9 @@ jobs:
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: LNXV 1.0.${{ github.run_number }}
+          # Pushes to main are pre-releases (shown only to "Beta updates"); a commit message containing [stable]
+          # or a manual "Run workflow" publishes a stable release that every installed app is offered.
+          prerelease: ${{ github.event_name == 'push' && !contains(github.event.head_commit.message, '[stable]') }}
           files: |
             LNXV.apk
             LNXV.apk.sha256

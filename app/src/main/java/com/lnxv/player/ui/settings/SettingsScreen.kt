@@ -46,6 +46,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import dev.chrisbanes.haze.haze
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.collectAsState
@@ -379,6 +381,17 @@ fun SettingsScreen(
                             subtitle = "Avoid using mobile data for updates",
                             isChecked = prefs.updateWifiOnly,
                             onCheckedChange = { viewModel.setUpdateWifiOnly(it) }
+                        )
+                        var betaUpdates by remember { mutableStateOf(com.lnxv.player.core.update.AppUpdater.isBeta(settingsContext)) }
+                        SettingSwitchRow(
+                            title = "Beta updates",
+                            subtitle = "Also offer pre-release builds: the newest fixes, but less tested",
+                            isChecked = betaUpdates,
+                            onCheckedChange = {
+                                betaUpdates = it
+                                com.lnxv.player.core.update.AppUpdater.setBeta(settingsContext, it)
+                                viewModel.checkForUpdate()
+                            }
                         )
                         if (st is UpdateState.Available) {
                             GlassDialogButton(

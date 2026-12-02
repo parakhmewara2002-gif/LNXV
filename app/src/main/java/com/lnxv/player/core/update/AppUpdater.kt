@@ -37,6 +37,61 @@ object AppUpdater {
     private const val LATEST_URL =
         "https://api.github.com/repos/parakhmewara2002-gif/LNXV/releases/latest"
 
+    private const val RELEASES_URL =
+        "https://api.github.com/repos/parakhmewara2002-gif/LNXV/releases?per_page=15"
+    private const val PREFS = "lnxv_update"
+    private const val KEY_BETA = "beta"
+
+    /** Beta channel: also offer pre-releases (every push to main), not only the releases marked stable. */
+    fun isBeta(ctx: Context): Boolean = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BETA, false)
+
+    fun setBeta(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_BETA, enabled).apply()
+    }
+
+    private fun parseRelease(json: JSONObject): UpdateInfo? {
+        val tag = json.optString("tag_name")
+        val build = tag.substringAfterLast('.').toIntOrNull() ?: return null
+        if (json.optBoolean("draft")) return null
+        val assets = json.optJSONArray("assets") ?: return null
+        var url: String? = null
+        var sumUrl: String? = null
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val n = a.optString("name")
+            if (n.endsWith(".apk") && url == null) url = a.optString("browser_download_url")
+            if (n.endsWith(".apk.sha256")) sumUrl = a.optString("browser_download_url")
+        }
+        val apkUrl = url?.takeIf { it.isNotBlank() && UpdateVerifier.isTrustedUrl(it) } ?: return null
+        return UpdateInfo(
+            versionName = tag.removePrefix("v"),
+            build = build,
+            apkUrl = apkUrl,
+            notes = json.optString("body", ""),
+            checksumUrl = sumUrl?.takeIf { it.isNotBlank() && UpdateVerifier.isTrustedUrl(it) }
+        )
+    }
+
+    /** Newest release (stable or pre-release) that has an APK; null when it is not newer than this install. */
+    private fun checkBeta(ctx: Context): UpdateInfo? {
+        val conn = URL(RELEASES_URL).openConnection() as HttpURLConnection
+        conn.connectTimeout = 15000
+        conn.readTimeout = 15000
+        conn.setRequestProperty("Accept", "application/vnd.github+json")
+        try {
+            if (conn.responseCode != 200) throw IOException("Update server error (${conn.responseCode})")
+            val arr = org.json.JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+            var best: UpdateInfo? = null
+            for (i in 0 until arr.length()) {
+                val info = parseRelease(arr.optJSONObject(i) ?: continue) ?: continue
+                if (best == null || info.build > best.build) best = info
+            }
+            return best?.takeIf { it.build > currentBuild(ctx) }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     @Suppress("DEPRECATION")
     fun currentVersionName(ctx: Context): String =
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "1.0.0"
@@ -46,6 +101,7 @@ object AppUpdater {
 
     /** Returns UpdateInfo if a newer release exists, null if already up to date. */
     suspend fun check(ctx: Context): UpdateInfo? = withContext(Dispatchers.IO) {
+        if (isBeta(ctx)) return@withContext checkBeta(ctx)
         val conn = URL(LATEST_URL).openConnection() as HttpURLConnection
         conn.connectTimeout = 15000
         conn.readTimeout = 15000
