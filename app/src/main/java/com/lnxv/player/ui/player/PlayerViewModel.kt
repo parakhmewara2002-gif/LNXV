@@ -113,7 +113,9 @@ class PlayerViewModel(
 
     init {
         // Autoplay: a video picked from a channel/playlist list is followed by the next one in that list.
-        viewModelScope.launch {
+        // (Dispatchers.Main, not .immediate: these bodies read fields declared further down in this class, so they must
+        // not start before the constructor has finished.)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
             webBridge.state.map { it.isEnded }.distinctUntilChanged().collect { ended ->
                 if (!ended || !webBridge.active.value) return@collect
                 val next = youTubeQueue.getOrNull(youTubeQueueIndex + 1) ?: return@collect
@@ -121,7 +123,7 @@ class PlayerViewModel(
             }
         }
         // SponsorBlock (optional switch in Settings): skip the community-marked sponsor / intro / outro parts.
-        viewModelScope.launch {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
             var segments: List<com.lnxv.player.core.youtube.SponsorBlock.Segment> = emptyList()
             var loadedFor: String? = null
             var lastJumpTo = -1L
