@@ -50,5 +50,30 @@ object YouTubeAdBlock {
   try{var _j=Response.prototype.json;Response.prototype.json=function(){return _j.apply(this,arguments).then(scrub);};}catch(e){}
   try{var v;Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,get:function(){return v;},set:function(x){v=scrub(x);}});}catch(e){}
 })();
+// Ask for H.264 only (what the "h264ify" extension does). On phones without VP9/AV1 hardware decoding the desktop
+// page otherwise picks those codecs: every seek then stalls on a spinner and ends on a black screen.
+(function(){
+  if(window.__lnxvCodec)return;window.__lnxvCodec=1;
+  var bad=/vp0?9|av01|av1/i;
+  try{
+    var its=MediaSource.isTypeSupported.bind(MediaSource);
+    MediaSource.isTypeSupported=function(t){return bad.test(t)?false:its(t);};
+  }catch(e){}
+  try{
+    var vp=HTMLVideoElement.prototype.canPlayType;
+    HTMLVideoElement.prototype.canPlayType=function(t){return bad.test(t)?'':vp.call(this,t);};
+  }catch(e){}
+  try{
+    var mc=navigator.mediaCapabilities;
+    if(mc&&mc.decodingInfo){
+      var di=mc.decodingInfo.bind(mc);
+      mc.decodingInfo=function(c){
+        var ct=(c&&c.video&&c.video.contentType)||'';
+        if(bad.test(ct))return Promise.resolve({supported:false,smooth:false,powerEfficient:false});
+        return di(c);
+      };
+    }
+  }catch(e){}
+})();
 """
 }

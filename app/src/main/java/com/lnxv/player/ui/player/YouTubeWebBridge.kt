@@ -272,7 +272,18 @@ class YouTubeWebBridge {
               Object.defineProperty(document,'visibilityState',{configurable:true,get:function(){return 'visible';}});}catch(x){}
             ['visibilitychange','webkitvisibilitychange'].forEach(function(t){
               window.addEventListener(t,function(e){e.stopImmediatePropagation();},true);});
-            var applied=false,n=0,sbSent=false,inAd=false,savedRate=1,savedMuted=false;
+            var applied=false,n=0,sbSent=false,inAd=false,savedRate=1,savedMuted=false,stuckSince=0;
+            // Recovery: the player shows an error, or buffers for a long time without moving. Reload the same video at
+            // the current position (at most once per 20 s so a bad network cannot cause a reload loop).
+            function recover(el){
+              try{
+                var last=+sessionStorage.getItem('lnxvRec')||0;
+                if(Date.now()-last<20000)return;
+                sessionStorage.setItem('lnxvRec',''+Date.now());
+                var vid=new URLSearchParams(location.search).get('v');
+                if(vid)location.href='https://www.youtube.com/watch?v='+vid+'&t='+Math.max(0,Math.floor(el.currentTime))+'s';
+              }catch(x){}
+            }
             function V(){return document.querySelector('video');}
             function layout(el){
               if(!document.getElementById('lnxv-style')){
@@ -316,6 +327,14 @@ class YouTubeWebBridge {
               if(applied&&!inAd&&window.__lnxvWant!==false&&el.paused&&!el.ended&&el.readyState>=3&&n%4==0){
                 try{var rp=document.getElementById('movie_player')||document.querySelector('.html5-video-player');
                   if(rp&&rp.playVideo)rp.playVideo();else el.play();}catch(x){}
+              }
+              if(applied&&!inAd){
+                var er=document.querySelector('.ytp-error');
+                if(er&&er.offsetParent!==null&&n%4==0)recover(el);
+                if(!el.paused&&el.readyState<3){
+                  if(!stuckSince)stuckSince=Date.now();
+                  else if(Date.now()-stuckSince>15000){stuckSince=Date.now();recover(el);}
+                }else stuckSince=0;
               }
               var d=el.duration,fin=isFinite(d)&&d>0;
               if(!applied&&el.readyState>=1&&fin){applied=true;}
