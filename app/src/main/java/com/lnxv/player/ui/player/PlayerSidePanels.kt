@@ -249,7 +249,7 @@ fun BoxScope.PlayerSidePanels(
     ) {
         uiState.currentVideo?.let { v ->
             val webChannel by viewModel.webBridge.channel.collectAsState()
-            YouTubeInfoPanel(video = v, webChannel = webChannel, onPlay = { viewModel.playYouTubeItem(it) })
+            YouTubeInfoPanel(video = v, webChannel = webChannel, onPlay = { item, queue -> viewModel.playYouTubeItem(item, queue) })
         }
     }
 

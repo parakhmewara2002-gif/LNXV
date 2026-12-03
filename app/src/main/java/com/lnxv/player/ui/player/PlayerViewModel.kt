@@ -112,6 +112,35 @@ class PlayerViewModel(
         }.stateIn(viewModelScope, SharingStarted.Eagerly, playerManager.positionMs.value)
 
     init {
+        // Autoplay: a video picked from a channel/playlist list is followed by the next one in that list.
+        viewModelScope.launch {
+            webBridge.state.map { it.isEnded }.distinctUntilChanged().collect { ended ->
+                if (!ended || !webBridge.active.value) return@collect
+                val next = youTubeQueue.getOrNull(youTubeQueueIndex + 1) ?: return@collect
+                playYouTubeItem(next, youTubeQueue)
+            }
+        }
+        // SponsorBlock (optional switch in Settings): skip the community-marked sponsor / intro / outro parts.
+        viewModelScope.launch {
+            var segments: List<com.lnxv.player.core.youtube.SponsorBlock.Segment> = emptyList()
+            var loadedFor: String? = null
+            var lastJumpTo = -1L
+            webBridge.state.map { it.positionMs }.collect { pos ->
+                val app = getApplication<Application>()
+                val id = _uiState.value.currentVideo?.youtubeId
+                if (!webBridge.active.value || id == null || !com.lnxv.player.core.youtube.YouTubePrefs.sponsorBlock(app)) return@collect
+                if (loadedFor != id) {
+                    loadedFor = id
+                    lastJumpTo = -1L
+                    segments = com.lnxv.player.core.youtube.SponsorBlock.segments(id)
+                }
+                val hit = segments.firstOrNull { pos >= it.startMs && pos < it.endMs - 400L }
+                if (hit != null && hit.endMs != lastJumpTo) {
+                    lastJumpTo = hit.endMs
+                    webBridge.seekTo(hit.endMs)
+                }
+            }
+        }
         // YouTube playing through the page with "background playback" on: keep the process alive in the background.
         viewModelScope.launch {
             combine(
@@ -704,7 +733,8 @@ class PlayerViewModel(
     fun stats(): com.lnxv.player.core.model.PlayerStats = playerManager.statsSnapshot()
 
     fun beginScrub() = if (webBridge.active.value) Unit else playerManager.beginScrub()
-    fun scrubTo(positionMs: Long) = if (webBridge.active.value) webBridge.seekTo(positionMs) else playerManager.scrubTo(positionMs)
+    // Web player: dragging only moves the bar and the preview; the page is asked once, on release (seekTo).
+    fun scrubTo(positionMs: Long) = if (webBridge.active.value) Unit else playerManager.scrubTo(positionMs)
     fun endScrub() = if (webBridge.active.value) Unit else playerManager.endScrub()
 
     fun toggleScreenLock() = playerManager.toggleScreenLock()
@@ -808,7 +838,15 @@ class PlayerViewModel(
     }
 
     /** Plays another YouTube video picked inside the "Channel & comments" panel (same player, no new screen). */
-    fun playYouTubeItem(item: com.lnxv.player.core.youtube.YouTubeClient.SearchItem) {
+    private var youTubeQueue: List<com.lnxv.player.core.youtube.YouTubeClient.SearchItem> = emptyList()
+    private var youTubeQueueIndex = -1
+
+    fun playYouTubeItem(
+        item: com.lnxv.player.core.youtube.YouTubeClient.SearchItem,
+        queue: List<com.lnxv.player.core.youtube.YouTubeClient.SearchItem> = emptyList()
+    ) {
+        youTubeQueue = queue
+        youTubeQueueIndex = queue.indexOfFirst { it.videoId == item.videoId }
         val watch = "https://www.youtube.com/watch?v=${item.videoId}"
         val video = VideoItem(
             id = LNXVApplication.TRANSIENT_VIDEO_ID,

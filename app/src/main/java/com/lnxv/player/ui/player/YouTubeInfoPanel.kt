@@ -57,7 +57,7 @@ private val Muted = Color(0xFFB7BEC8)
 fun YouTubeInfoPanel(
     video: VideoItem,
     webChannel: Pair<String, String>? = null,
-    onPlay: (YouTubeClient.SearchItem) -> Unit
+    onPlay: (YouTubeClient.SearchItem, List<YouTubeClient.SearchItem>) -> Unit
 ) {
     var tab by remember(video.youtubeId) { mutableStateOf(0) }
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -93,7 +93,7 @@ private fun InfoText(text: String) {
 private fun ChannelTab(
     video: VideoItem,
     webChannel: Pair<String, String>?,
-    onPlay: (YouTubeClient.SearchItem) -> Unit
+    onPlay: (YouTubeClient.SearchItem, List<YouTubeClient.SearchItem>) -> Unit
 ) {
     // Videos opened from a pasted link (or a search result without a channel link) carry no channel: ask YouTube.
     var channelId by remember(video.youtubeId) { mutableStateOf(video.youtubeChannelId) }
@@ -125,7 +125,7 @@ private fun ChannelTab(
 
 /** The channel page as YouTube shows it: header, tabs (Videos, Shorts, Live, Playlists, ...), playlists, About. */
 @Composable
-private fun ChannelBrowser(channelId: String, fallbackName: String, onPlay: (YouTubeClient.SearchItem) -> Unit) {
+private fun ChannelBrowser(channelId: String, fallbackName: String, onPlay: (YouTubeClient.SearchItem, List<YouTubeClient.SearchItem>) -> Unit) {
     var overview by remember(channelId) { mutableStateOf<YouTubeClient.ChannelOverview?>(null) }
     var overviewError by remember(channelId) { mutableStateOf<String?>(null) }
     var selected by remember(channelId) { mutableStateOf("") }
@@ -230,7 +230,7 @@ private fun TabContentView(
     channelId: String,
     channelName: String,
     tab: YouTubeClient.ChannelTabInfo,
-    onPlay: (YouTubeClient.SearchItem) -> Unit,
+    onPlay: (YouTubeClient.SearchItem, List<YouTubeClient.SearchItem>) -> Unit,
     onOpenPlaylist: (YouTubeClient.PlaylistItem) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -254,7 +254,7 @@ private fun TabContentView(
         else -> {
             playlists.forEach { p -> PlaylistRow(p) { onOpenPlaylist(p) } }
             if (playlists.isNotEmpty() && videos.isNotEmpty()) Spacer(modifier = Modifier.height(8.dp))
-            videos.forEach { v -> VideoRow(v, onPlay) }
+            videos.forEach { v -> VideoRow(v) { onPlay(v, videos) } }
             val token = next
             if (token != null) {
                 LoadMoreButton(loadingMore) {
@@ -281,7 +281,7 @@ private fun PlaylistView(
     channelId: String,
     channelName: String,
     onBack: () -> Unit,
-    onPlay: (YouTubeClient.SearchItem) -> Unit
+    onPlay: (YouTubeClient.SearchItem, List<YouTubeClient.SearchItem>) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var loading by remember(playlist.playlistId) { mutableStateOf(true) }
@@ -307,7 +307,7 @@ private fun PlaylistView(
         error != null -> InfoText(error ?: "")
         items.isEmpty() -> InfoText("This playlist is empty.")
         else -> {
-            items.forEach { VideoRow(it, onPlay) }
+            items.forEach { v -> VideoRow(v) { onPlay(v, items) } }
             val token = next
             if (token != null) {
                 LoadMoreButton(loadingMore) {
@@ -328,7 +328,7 @@ private fun PlaylistView(
 }
 
 @Composable
-private fun LegacyUploads(channelId: String, channelName: String, onPlay: (YouTubeClient.SearchItem) -> Unit) {
+private fun LegacyUploads(channelId: String, channelName: String, onPlay: (YouTubeClient.SearchItem, List<YouTubeClient.SearchItem>) -> Unit) {
     var loading by remember(channelId) { mutableStateOf(true) }
     var items by remember(channelId) { mutableStateOf<List<YouTubeClient.SearchItem>>(emptyList()) }
     LaunchedEffect(channelId) {
@@ -337,16 +337,16 @@ private fun LegacyUploads(channelId: String, channelName: String, onPlay: (YouTu
     }
     Text(channelName, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
     Spacer(modifier = Modifier.height(8.dp))
-    if (loading) Loading() else items.take(60).forEach { VideoRow(it, onPlay) }
+    if (loading) Loading() else items.take(60).forEach { v -> VideoRow(v) { onPlay(v, items) } }
 }
 
 @Composable
-private fun VideoRow(item: YouTubeClient.SearchItem, onPlay: (YouTubeClient.SearchItem) -> Unit) {
+private fun VideoRow(item: YouTubeClient.SearchItem, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable { onPlay(item) }
+            .clickable(onClick = onClick)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

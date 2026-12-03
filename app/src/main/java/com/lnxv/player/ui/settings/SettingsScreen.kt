@@ -382,6 +382,16 @@ fun SettingsScreen(
                             isChecked = prefs.updateWifiOnly,
                             onCheckedChange = { viewModel.setUpdateWifiOnly(it) }
                         )
+                        var sponsorSkip by remember { mutableStateOf(com.lnxv.player.core.youtube.YouTubePrefs.sponsorBlock(settingsContext)) }
+                        SettingSwitchRow(
+                            title = "Skip sponsor segments (YouTube)",
+                            subtitle = "Jumps over sponsor reads, intros and outros marked by the SponsorBlock community",
+                            isChecked = sponsorSkip,
+                            onCheckedChange = {
+                                sponsorSkip = it
+                                com.lnxv.player.core.youtube.YouTubePrefs.setSponsorBlock(settingsContext, it)
+                            }
+                        )
                         var betaUpdates by remember { mutableStateOf(com.lnxv.player.core.update.AppUpdater.isBeta(settingsContext)) }
                         SettingSwitchRow(
                             title = "Beta updates",

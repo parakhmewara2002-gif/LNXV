@@ -71,7 +71,11 @@ class YouTubeWebBridge {
     @Volatile
     private var savedSpeed: Float? = null
 
+    @Volatile
+    private var appContext: android.content.Context? = null
+
     fun attach(view: WebView) {
+        appContext = view.context.applicationContext
         live = this
         webView = view
         view.addJavascriptInterface(this, "LNXVBridge")
@@ -112,17 +116,34 @@ class YouTubeWebBridge {
     )
 
     fun seekTo(ms: Long) {
+        main.removeCallbacks(flushSeek)
+        pendingTargetMs = null
+        seekToNow(ms)
+    }
+
+    private fun seekToNow(ms: Long) {
         val s = (ms.coerceAtLeast(0L) / 1000.0)
         run("$GET_P var v=document.querySelector('video');if(p&&p.seekTo)p.seekTo($s,true);else if(v)v.currentTime=$s;")
     }
 
+    private var pendingTargetMs: Long? = null
+    private val flushSeek = Runnable {
+        pendingTargetMs?.let { seekToNow(it) }
+        pendingTargetMs = null
+    }
+
+    /**
+     * Relative seeks (double-tap bursts, +/-10 s buttons) are merged: every tap moves the target, and the page is only
+     * asked once, a moment after the last tap. One fetch of the new position instead of one per tap.
+     */
     fun seekBy(deltaMs: Long) {
-        val d = deltaMs / 1000.0
-        run(
-            "$GET_P var v=document.querySelector('video');if(v){var t=v.currentTime+($d);" +
-                "var m=isFinite(v.duration)?v.duration:t;t=Math.max(0,Math.min(m,t));" +
-                "if(p&&p.seekTo)p.seekTo(t,true);else v.currentTime=t;}"
-        )
+        val dur = _state.value.durationMs
+        val base = pendingTargetMs ?: _state.value.positionMs
+        var target = (base + deltaMs).coerceAtLeast(0L)
+        if (dur > 0L) target = target.coerceAtMost(dur)
+        pendingTargetMs = target
+        main.removeCallbacks(flushSeek)
+        main.postDelayed(flushSeek, 220L)
     }
 
     fun setSpeed(speed: Float) {
@@ -155,11 +176,13 @@ class YouTubeWebBridge {
     fun setQuality(name: String) {
         if (!name.matches(Regex("[a-z0-9]{3,12}"))) return
         if (name == "auto") {
+            appContext?.let { com.lnxv.player.core.youtube.YouTubePrefs.setSavedQuality(it, null) }
             _locked.value = null
             run("$GET_P if(p&&p.setPlaybackQualityRange){p.setPlaybackQualityRange('tiny','highres');}")
             return
         }
         _locked.value = name
+        appContext?.let { com.lnxv.player.core.youtube.YouTubePrefs.setSavedQuality(it, name) }
         run(
             "$GET_P " +
                 "if(p&&p.setPlaybackQualityRange){p.setPlaybackQualityRange('$name','$name');}" +
@@ -175,6 +198,8 @@ class YouTubeWebBridge {
             startApplied = true
             if (startAtMs > 2000L) seekTo(startAtMs)
             setFit(fit)
+            // The quality picked last time (not "Auto") is applied again to this video.
+            appContext?.let { c -> com.lnxv.player.core.youtube.YouTubePrefs.savedQuality(c)?.let { setQuality(it) } }
         }
         _state.value = WebVideoState(
             isPlaying = o.optBoolean("p"),
