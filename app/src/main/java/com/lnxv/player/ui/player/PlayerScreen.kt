@@ -422,7 +422,16 @@ fun PlayerScreen(
                             }
                             webViewClient = object : android.webkit.WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?): Boolean {
-                                    return false
+                                    // Only YouTube / Google pages may replace the player page. Ad click-throughs, other sites
+                                    // and app links (intent://, youtube://) are ignored instead of taking the screen over.
+                                    val u = request?.url ?: return false
+                                    if (u.scheme != "http" && u.scheme != "https") return true
+                                    val host = u.host.orEmpty()
+                                    val allowed = host == "youtu.be" || host == "youtube.com" || host == "google.com" ||
+                                        host.endsWith(".youtube.com") || host.endsWith(".google.com") ||
+                                        host.endsWith(".googlevideo.com") || host.endsWith(".gstatic.com") ||
+                                        host.endsWith(".ytimg.com") || host.endsWith(".googleusercontent.com")
+                                    return !allowed
                                 }
 
                                 override fun onPageStarted(view: android.webkit.WebView, url: String?, favicon: android.graphics.Bitmap?) {
@@ -479,9 +488,15 @@ fun PlayerScreen(
                 // The page loads in the background; until its video is ready the user only sees a plain loading state.
                 // After 15 s the cover lifts so a consent / sign-in screen stays usable.
                 var coverTimedOut by remember(yId) { mutableStateOf(false) }
-                LaunchedEffect(yId) {
-                    delay(15_000L)
-                    coverTimedOut = true
+                // The cover also comes back whenever the page drops out of "bridged" again (a reload, an ad break that
+                // swaps the player): the raw YouTube page is never shown in between. It lifts after 15 s of being stuck.
+                LaunchedEffect(yId, webBridgeActive) {
+                    if (webBridgeActive) {
+                        coverTimedOut = false
+                    } else {
+                        delay(15_000L)
+                        coverTimedOut = true
+                    }
                 }
                 if (!webBridgeActive && !coverTimedOut) {
                     Box(
