@@ -398,6 +398,12 @@ fun PlayerScreen(
                             settings.userAgentString = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
                             setBackgroundColor(android.graphics.Color.BLACK)
                             webChromeClient = object : android.webkit.WebChromeClient() {
+                                // The WebView's built-in poster is a grey square with a play icon that gets stretched over
+                                // the whole screen while the video is loading; show nothing instead.
+                                override fun getDefaultVideoPoster(): android.graphics.Bitmap =
+                                    android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+                                        .apply { eraseColor(android.graphics.Color.TRANSPARENT) }
+
                                 override fun onShowCustomView(view: android.view.View, callback: CustomViewCallback) {
                                     webFullscreenActive = true
                                     webExitFullscreen = { callback.onCustomViewHidden() }

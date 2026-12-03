@@ -106,13 +106,15 @@ class YouTubeWebBridge {
         setFit(fit)
     }
 
-    fun play() = run("$GET_P var v=document.querySelector('video');if(p&&p.playVideo)p.playVideo();else if(v)v.play();")
+    // window.__lnxvWant = what the user last asked for (true = playing). The page driver uses it to restart the video
+    // when YouTube leaves it paused after a seek / buffering, but never against an explicit pause.
+    fun play() = run("window.__lnxvWant=true;$GET_P var v=document.querySelector('video');if(p&&p.playVideo)p.playVideo();else if(v)v.play();")
 
-    fun pause() = run("$GET_P var v=document.querySelector('video');if(p&&p.pauseVideo)p.pauseVideo();else if(v)v.pause();")
+    fun pause() = run("window.__lnxvWant=false;$GET_P var v=document.querySelector('video');if(p&&p.pauseVideo)p.pauseVideo();else if(v)v.pause();")
 
     fun togglePlay() = run(
-        "$GET_P var v=document.querySelector('video');if(v){if(v.paused){if(p&&p.playVideo)p.playVideo();else v.play();}" +
-            "else{if(p&&p.pauseVideo)p.pauseVideo();else v.pause();}}"
+        "$GET_P var v=document.querySelector('video');if(v){if(v.paused){window.__lnxvWant=true;if(p&&p.playVideo)p.playVideo();else v.play();}" +
+            "else{window.__lnxvWant=false;if(p&&p.pauseVideo)p.pauseVideo();else v.pause();}}"
     )
 
     fun seekTo(ms: Long) {
@@ -123,7 +125,10 @@ class YouTubeWebBridge {
 
     private fun seekToNow(ms: Long) {
         val s = (ms.coerceAtLeast(0L) / 1000.0)
-        run("$GET_P var v=document.querySelector('video');if(p&&p.seekTo)p.seekTo($s,true);else if(v)v.currentTime=$s;")
+        run(
+            "$GET_P var v=document.querySelector('video');if(p&&p.seekTo)p.seekTo($s,true);else if(v)v.currentTime=$s;" +
+                "if(window.__lnxvWant!==false){if(p&&p.playVideo)p.playVideo();else if(v)v.play();}"
+        )
     }
 
     private var pendingTargetMs: Long? = null
@@ -305,6 +310,12 @@ class YouTubeWebBridge {
                   if(isFinite(el.duration)&&el.duration>0&&el.currentTime<el.duration-0.2)el.currentTime=el.duration-0.1;}catch(x){}
               }else if(inAd){
                 inAd=false;try{el.playbackRate=savedRate;el.muted=savedMuted;}catch(x){}
+              }
+              // Buffering finished but the video stayed paused (YouTube does this after a seek): start it again,
+              // unless the user paused it or it has ended.
+              if(applied&&!inAd&&window.__lnxvWant!==false&&el.paused&&!el.ended&&el.readyState>=3&&n%4==0){
+                try{var rp=document.getElementById('movie_player')||document.querySelector('.html5-video-player');
+                  if(rp&&rp.playVideo)rp.playVideo();else el.play();}catch(x){}
               }
               var d=el.duration,fin=isFinite(d)&&d>0;
               if(!applied&&el.readyState>=1&&fin){applied=true;}
