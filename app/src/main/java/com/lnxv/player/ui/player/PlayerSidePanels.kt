@@ -241,7 +241,7 @@ fun BoxScope.PlayerSidePanels(
         title = "Channel & comments",
         icon = Icons.Default.Forum,
         onDismiss = { viewModel.showYouTubePanel(false) },
-        backdrop = glassBackdrop,
+        backdrop = null,
         dimBackground = false,
         fixedHeight = true,
         sizeFraction = if (androidx.compose.ui.platform.LocalConfiguration.current.orientation ==

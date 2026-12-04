@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.lnxv.player.core.design.NeonCyan
 import com.lnxv.player.core.model.VideoItem
+import com.lnxv.player.core.youtube.YouTubeCache
 import com.lnxv.player.core.youtube.YouTubeClient
 import kotlinx.coroutines.launch
 
@@ -126,14 +128,23 @@ private fun ChannelTab(
 /** The channel page as YouTube shows it: header, tabs (Videos, Shorts, Live, Playlists, ...), playlists, About. */
 @Composable
 private fun ChannelBrowser(channelId: String, fallbackName: String, onPlay: (YouTubeClient.SearchItem, List<YouTubeClient.SearchItem>) -> Unit) {
-    var overview by remember(channelId) { mutableStateOf<YouTubeClient.ChannelOverview?>(null) }
+    var overview by remember(channelId) { mutableStateOf(YouTubeCache.overviews[channelId]) }
     var overviewError by remember(channelId) { mutableStateOf<String?>(null) }
-    var selected by remember(channelId) { mutableStateOf("") }
+    var selected by remember(channelId) { mutableStateOf(YouTubeCache.selectedTab[channelId].orEmpty()) }
     var openPlaylist by remember(channelId) { mutableStateOf<YouTubeClient.PlaylistItem?>(null) }
 
+    LaunchedEffect(selected) { if (selected.isNotEmpty()) YouTubeCache.selectedTab[channelId] = selected }
     LaunchedEffect(channelId) {
+        if (overview != null) {
+            if (selected.isEmpty()) {
+                val ov0 = overview
+                selected = (ov0?.tabs?.firstOrNull { it.title.equals("Videos", true) } ?: ov0?.tabs?.firstOrNull())?.title ?: "About"
+            }
+            return@LaunchedEffect
+        }
         YouTubeClient.channelOverview(channelId)
             .onSuccess { ov ->
+                with(YouTubeCache) { overviews.putCapped(channelId, ov) }
                 overview = ov
                 selected = (ov.tabs.firstOrNull { it.title.equals("Videos", true) } ?: ov.tabs.firstOrNull())?.title ?: "About"
             }
@@ -234,16 +245,22 @@ private fun TabContentView(
     onOpenPlaylist: (YouTubeClient.PlaylistItem) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var loading by remember(channelId, tab.params) { mutableStateOf(true) }
-    var loadingMore by remember(channelId, tab.params) { mutableStateOf(false) }
-    var error by remember(channelId, tab.params) { mutableStateOf<String?>(null) }
-    var videos by remember(channelId, tab.params) { mutableStateOf<List<YouTubeClient.SearchItem>>(emptyList()) }
-    var playlists by remember(channelId, tab.params) { mutableStateOf<List<YouTubeClient.PlaylistItem>>(emptyList()) }
-    var next by remember(channelId, tab.params) { mutableStateOf<String?>(null) }
-    LaunchedEffect(channelId, tab.params) {
+    val cacheKey = "$channelId|${tab.params}"
+    val cached = YouTubeCache.tabs[cacheKey]
+    var loading by remember(cacheKey) { mutableStateOf(cached == null) }
+    var loadingMore by remember(cacheKey) { mutableStateOf(false) }
+    var error by remember(cacheKey) { mutableStateOf<String?>(null) }
+    var videos by remember(cacheKey) { mutableStateOf(cached?.videos ?: emptyList()) }
+    var playlists by remember(cacheKey) { mutableStateOf(cached?.playlists ?: emptyList()) }
+    var next by remember(cacheKey) { mutableStateOf(cached?.next) }
+    LaunchedEffect(cacheKey) {
+        if (cached != null) return@LaunchedEffect
         loading = true
         YouTubeClient.channelTab(channelId, channelName, tab.params)
-            .onSuccess { videos = it.videos; playlists = it.playlists; next = it.next; error = null }
+            .onSuccess {
+                videos = it.videos; playlists = it.playlists; next = it.next; error = null
+                with(YouTubeCache) { tabs.putCapped(cacheKey, it) }
+            }
             .onFailure { error = it.message }
         loading = false
     }
@@ -391,20 +408,21 @@ private fun PlaylistRow(p: YouTubeClient.PlaylistItem, onClick: () -> Unit) {
 }
 
 /** Placeholder rows that gently pulse while a list loads (instead of a lone spinner). */
+/** Placeholder rows that gently pulse while a list loads (the pulse runs on the GPU layer, not in recomposition). */
 @Composable
 private fun Loading() {
     val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "skeleton")
-    val alpha by transition.animateFloat(
-        initialValue = 0.10f,
-        targetValue = 0.26f,
+    val pulse = transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
         animationSpec = androidx.compose.animation.core.infiniteRepeatable(
             animation = androidx.compose.animation.core.tween(800, easing = androidx.compose.animation.core.LinearEasing),
             repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
         ),
         label = "skeleton_alpha"
     )
-    val tone = Color.White.copy(alpha = alpha)
-    Column(modifier = Modifier.fillMaxWidth()) {
+    val tone = Color.White.copy(alpha = 0.2f)
+    Column(modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = pulse.value }) {
         repeat(5) {
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(modifier = Modifier.width(120.dp).height(68.dp).clip(RoundedCornerShape(10.dp)).background(tone))
@@ -440,15 +458,20 @@ private fun CommentsTab(video: VideoItem) {
     }
 
     val scope = rememberCoroutineScope()
-    var loading by remember(id, apiKey) { mutableStateOf(true) }
+    val cachedComments = YouTubeCache.comments["$id|$apiKey"]
+    var loading by remember(id, apiKey) { mutableStateOf(cachedComments == null) }
     var error by remember(id, apiKey) { mutableStateOf<String?>(null) }
-    var items by remember(id, apiKey) { mutableStateOf<List<YouTubeClient.Comment>>(emptyList()) }
-    var next by remember(id, apiKey) { mutableStateOf<String?>(null) }
+    var items by remember(id, apiKey) { mutableStateOf(cachedComments?.items ?: emptyList()) }
+    var next by remember(id, apiKey) { mutableStateOf(cachedComments?.nextPageToken) }
 
     LaunchedEffect(id, apiKey) {
+        if (cachedComments != null) return@LaunchedEffect
         loading = true
         YouTubeClient.comments(id, apiKey)
-            .onSuccess { items = it.items; next = it.nextPageToken; error = null }
+            .onSuccess {
+                items = it.items; next = it.nextPageToken; error = null
+                with(YouTubeCache) { comments.putCapped("$id|$apiKey", it) }
+            }
             .onFailure { error = it.message ?: "Could not load comments" }
         loading = false
     }
