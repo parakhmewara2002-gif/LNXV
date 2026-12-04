@@ -25,6 +25,26 @@ class YouTubeBackgroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Every start request must be answered with startForeground(), even one that only asks us to stop; skipping
+        // it (e.g. stopService() racing a just-issued start) makes Android kill the app with
+        // ForegroundServiceDidNotStartInTimeException.
+        goForeground()
+        if (intent?.action == ACTION_STOP || !wanted) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (wakeLock == null) {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LNXV:youtube-background").apply {
+                setReferenceCounted(false)
+                acquire(6 * 60 * 60 * 1000L)
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun goForeground() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(
@@ -48,14 +68,6 @@ class YouTubeBackgroundService : Service() {
         } else {
             startForeground(ID, notification)
         }
-        if (wakeLock == null) {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LNXV:youtube-background").apply {
-                setReferenceCounted(false)
-                acquire(6 * 60 * 60 * 1000L)
-            }
-        }
-        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -67,13 +79,30 @@ class YouTubeBackgroundService : Service() {
     companion object {
         private const val CHANNEL = "lnxv_youtube_background"
         private const val ID = 4417
+        private const val ACTION_STOP = "com.lnxv.player.YOUTUBE_BG_STOP"
+
+        @Volatile
+        private var wanted = false
+
+        @Volatile
+        private var started = false
 
         fun start(ctx: Context) {
+            wanted = true
+            started = true
             runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, YouTubeBackgroundService::class.java)) }
         }
 
+        /** Asks the service to stop itself (never stopService(): that can race a start and crash the app). */
         fun stop(ctx: Context) {
-            runCatching { ctx.stopService(Intent(ctx, YouTubeBackgroundService::class.java)) }
+            wanted = false
+            if (!started) return
+            started = false
+            runCatching {
+                ContextCompat.startForegroundService(
+                    ctx, Intent(ctx, YouTubeBackgroundService::class.java).setAction(ACTION_STOP)
+                )
+            }
         }
     }
 }

@@ -17,6 +17,7 @@ import com.lnxv.player.core.model.VideoItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -151,7 +152,10 @@ class PlayerViewModel(
                 userPrefs.map { it.isBackgroundPlayEnabled }.distinctUntilChanged()
             ) { active, playing, bg -> active && playing && bg }
                 .distinctUntilChanged()
-                .collect { on ->
+                .collectLatest { on ->
+                    // Starting is immediate; stopping waits 3 s, so quick pause/seek/buffering flips do not start and
+                    // stop the foreground service back and forth.
+                    if (!on) kotlinx.coroutines.delay(3000L)
                     val app = getApplication<Application>()
                     if (on) {
                         com.lnxv.player.playback.service.YouTubeBackgroundService.start(app)

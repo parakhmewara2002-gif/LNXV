@@ -47,6 +47,11 @@ class YouTubeWebBridge {
     val qualities: StateFlow<Pair<List<String>, String>> = _qualities.asStateFlow()
 
     /** (channelId, channelName) read from the watch page itself (ytInitialPlayerResponse.videoDetails). */
+    private val _aspect = MutableStateFlow(16f / 9f)
+
+    /** Width / height of the picture actually playing (vertical videos are < 1). */
+    val aspect: StateFlow<Float> = _aspect.asStateFlow()
+
     private val _locked = MutableStateFlow<String?>(null)
 
     /** Quality the user picked from the menu (YouTube's spelling), or null while the page chooses (Auto). */
@@ -215,6 +220,9 @@ class YouTubeWebBridge {
             isBuffering = o.optBoolean("w") || o.optBoolean("x"),
             isEnded = o.optBoolean("e")
         )
+        val vw = o.optDouble("vw", 0.0)
+        val vh = o.optDouble("vh", 0.0)
+        if (vw > 0 && vh > 0) _aspect.value = (vw / vh).toFloat().coerceIn(0.3f, 3.5f)
         if (applied != _active.value) _active.value = applied
     }
 
@@ -356,7 +364,7 @@ class YouTubeWebBridge {
               var b=0;try{if(el.buffered.length)b=el.buffered.end(el.buffered.length-1);}catch(x){}
               try{LNXVBridge.onState(JSON.stringify({a:applied,p:!el.paused&&!el.ended,
                 t:Math.round(el.currentTime*1000),d:fin?Math.round(d*1000):0,b:Math.round(b*1000),
-                r:el.playbackRate,w:(el.readyState<3&&!el.paused),e:el.ended,x:inAd}));}catch(x){}
+                r:el.playbackRate,w:(el.readyState<3&&!el.paused),e:el.ended,x:inAd,vw:el.videoWidth,vh:el.videoHeight}));}catch(x){}
               if(n%8==0){var p=document.getElementById('movie_player')||document.querySelector('.html5-video-player');
                 if(p&&p.getAvailableQualityLevels){try{LNXVBridge.onQualities(JSON.stringify(
                   {l:p.getAvailableQualityLevels(),c:p.getPlaybackQuality()}));}catch(x){}}}

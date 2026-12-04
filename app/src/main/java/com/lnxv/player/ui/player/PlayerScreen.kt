@@ -351,6 +351,7 @@ fun PlayerScreen(
         // at a stale size (black strips at the edges).
         val ytPanelLandscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
             android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val ytAspect by viewModel.webBridge.aspect.collectAsState()
         val ytOpen by androidx.compose.animation.core.animateFloatAsState(
             targetValue = if (uiState.showYouTubePanel) 1f else 0f,
             animationSpec = androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing),
@@ -365,8 +366,9 @@ fun PlayerScreen(
                         val w = size.width
                         val h = size.height
                         // Rectangle of a 16:9 picture fitted into the full screen, and the free area beside the panel.
-                        val vw = minOf(w, h * 16f / 9f)
-                        val vh = vw * 9f / 16f
+                        val ar = ytAspect.coerceIn(0.3f, 3.5f)
+                        val vw = minOf(w, h * ar)
+                        val vh = vw / ar
                         val x0 = (w - vw) / 2f
                         val y0 = (h - vh) / 2f
                         val aw = if (ytPanelLandscape) w * 0.58f else w
