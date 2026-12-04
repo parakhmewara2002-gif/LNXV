@@ -272,7 +272,7 @@ class YouTubeWebBridge {
               Object.defineProperty(document,'visibilityState',{configurable:true,get:function(){return 'visible';}});}catch(x){}
             ['visibilitychange','webkitvisibilitychange'].forEach(function(t){
               window.addEventListener(t,function(e){e.stopImmediatePropagation();},true);});
-            var applied=false,n=0,sbSent=false,inAd=false,savedRate=1,savedMuted=false,stuckSince=0;
+            var applied=false,n=0,sbSent=false,inAd=false,savedRate=1,savedMuted=false,stuckSince=0,pausedSince=0;
             // Recovery: the player shows an error, or buffers for a long time without moving. Reload the same video at
             // the current position (at most once per 20 s so a bad network cannot cause a reload loop).
             function recover(el){
@@ -336,6 +336,15 @@ class YouTubeWebBridge {
                   else if(Date.now()-stuckSince>15000){stuckSince=Date.now();recover(el);}
                 }else stuckSince=0;
               }
+              // Paused for more than ~3 s although nobody asked for it (any buffer state): press play again.
+              if(applied&&!inAd&&window.__lnxvWant!==false&&el.paused&&!el.ended){
+                if(!pausedSince)pausedSince=Date.now();
+                else if(Date.now()-pausedSince>3000){
+                  pausedSince=Date.now();
+                  try{var pp2=document.getElementById('movie_player')||document.querySelector('.html5-video-player');
+                    if(pp2&&pp2.playVideo)pp2.playVideo();else el.play();}catch(x){}
+                }
+              }else pausedSince=0;
               var d=el.duration,fin=isFinite(d)&&d>0;
               if(!applied&&el.readyState>=1&&fin){applied=true;}
               // YouTube starts autoplay muted and keeps its own mute flag: clear both, for the first few seconds.

@@ -360,6 +360,31 @@ object YouTubeClient {
 
     // ---- Full channel page: header, tabs (Videos / Shorts / Live / Playlists ...), playlists -------------------------
 
+    /** Keeps the last few channel pages for a while, so closing and reopening the panel does not reload everything. */
+    private class TimedCache<T>(private val max: Int, private val ttlMs: Long) {
+        private val map = object : LinkedHashMap<String, Pair<Long, T>>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, T>>?): Boolean = size > max
+        }
+
+        @Synchronized
+        fun get(key: String): T? {
+            val e = map[key] ?: return null
+            if (android.os.SystemClock.elapsedRealtime() - e.first > ttlMs) {
+                map.remove(key)
+                return null
+            }
+            return e.second
+        }
+
+        @Synchronized
+        fun put(key: String, value: T) {
+            map[key] = android.os.SystemClock.elapsedRealtime() to value
+        }
+    }
+
+    private val overviewCache = TimedCache<ChannelOverview>(12, 15 * 60_000L)
+    private val tabCache = TimedCache<ChannelContent>(40, 10 * 60_000L)
+
     data class ChannelTabInfo(val title: String, val params: String)
 
     data class ChannelHeader(
@@ -420,6 +445,7 @@ object YouTubeClient {
     }
 
     suspend fun channelOverview(channelId: String): Result<ChannelOverview> = withContext(Dispatchers.IO) {
+        overviewCache.get(channelId)?.let { return@withContext Result.success(it) }
         try {
             val root = postBrowse(JSONObject().put("context", webContext()).put("browseId", channelId))
             val meta = findObject(root, "channelMetadataRenderer")
@@ -453,7 +479,7 @@ object YouTubeClient {
                 bannerUrl = banner,
                 description = meta?.optString("description").orEmpty()
             )
-            Result.success(ChannelOverview(header, tabs))
+            ChannelOverview(header, tabs).also { overviewCache.put(channelId, it) }.let { Result.success(it) }
         } catch (e: Exception) {
             Result.failure(Exception(e.message ?: "Could not load the channel"))
         }
@@ -535,11 +561,15 @@ object YouTubeClient {
         params: String,
         continuation: String? = null
     ): Result<ChannelContent> = withContext(Dispatchers.IO) {
+        val cacheKey = "$channelId|$params"
+        if (continuation == null) tabCache.get(cacheKey)?.let { return@withContext Result.success(it) }
         try {
             val body = JSONObject().put("context", webContext())
             if (continuation != null) body.put("continuation", continuation)
             else body.put("browseId", channelId).put("params", params)
-            Result.success(parseBrowseContent(postBrowse(body), channelId, channelName))
+            val page = parseBrowseContent(postBrowse(body), channelId, channelName)
+            if (continuation == null) tabCache.put(cacheKey, page)
+            Result.success(page)
         } catch (e: Exception) {
             Result.failure(Exception(e.message ?: "Could not load this tab"))
         }
