@@ -145,7 +145,8 @@ class YouTubeWebBridge {
     private fun seekToNow(ms: Long) {
         val s = (ms.coerceAtLeast(0L) / 1000.0)
         run(
-            "$GET_P var v=document.querySelector('video');if(p&&p.seekTo)p.seekTo($s,true);else if(v)v.currentTime=$s;" +
+            "window.__lnxvFastUntil=Date.now()+8000;$GET_P if(p&&p.setPlaybackQualityRange)p.setPlaybackQualityRange('tiny','large');" +
+                "var v=document.querySelector('video');if(p&&p.seekTo)p.seekTo($s,true);else if(v)v.currentTime=$s;" +
                 "if(window.__lnxvWant!==false){if(p&&p.playVideo)p.playVideo();else if(v)v.play();}"
         )
     }
@@ -201,11 +202,13 @@ class YouTubeWebBridge {
         if (!name.matches(Regex("[a-z0-9]{3,12}"))) return
         if (name == "auto") {
             appContext?.let { com.lnxv.player.core.youtube.YouTubePrefs.setSavedQuality(it, null) }
+            run("window.__lnxvLock=null;")
             _locked.value = null
             run("$GET_P if(p&&p.setPlaybackQualityRange){p.setPlaybackQualityRange('tiny','highres');}")
             return
         }
         _locked.value = name
+        run("window.__lnxvLock='$name';")
         appContext?.let { com.lnxv.player.core.youtube.YouTubePrefs.setSavedQuality(it, name) }
         run(
             "$GET_P " +
@@ -337,6 +340,10 @@ class YouTubeWebBridge {
             setInterval(function(){
               if(!chSent){try{var vd=(window.ytInitialPlayerResponse||{}).videoDetails;
                 if(vd&&vd.channelId){chSent=true;LNXVBridge.onChannel(vd.channelId,vd.author||'');}}catch(x){}}
+              // If YouTube still shows its "allow ads" wall, press its button so playback is not held back.
+              if(n%8==0){try{var bs=document.querySelectorAll('button,a,yt-button-shape,tp-yt-paper-button');
+                for(var bi=0;bi<bs.length;bi++){var tx=(bs[bi].innerText||bs[bi].textContent||'').trim().toLowerCase();
+                  if(tx==='allow youtube ads'){bs[bi].click();break;}}}catch(x){}}
               if(!sbSent){try{var sb=((window.ytInitialPlayerResponse||{}).storyboards||{}).playerStoryboardSpecRenderer;
                 if(sb&&sb.spec){sbSent=true;LNXVBridge.onStoryboard(sb.spec);}}catch(x){}}
               var el=V();if(!el)return;
@@ -391,6 +398,14 @@ class YouTubeWebBridge {
                 el.muted=false;if(el.volume<1)el.volume=1;}
               if(applied&&n%4==0)layout(el);
               var b=0;try{if(el.buffered.length)b=el.buffered.end(el.buffered.length-1);}catch(x){}
+              // After a seek the picture is first fetched at a low quality (starts fast); the chosen quality comes back
+              // once a few seconds are buffered (or after 8 s).
+              if(window.__lnxvFastUntil&&(b-el.currentTime>=6||Date.now()>window.__lnxvFastUntil)){
+                window.__lnxvFastUntil=0;
+                try{var fp=document.getElementById('movie_player')||document.querySelector('.html5-video-player');
+                  if(fp&&fp.setPlaybackQualityRange){var lk=window.__lnxvLock;
+                    if(lk)fp.setPlaybackQualityRange(lk,lk);else fp.setPlaybackQualityRange('tiny','highres');}}catch(x){}
+              }
               try{LNXVBridge.onState(JSON.stringify({a:applied,p:!el.paused&&!el.ended,
                 t:Math.round(el.currentTime*1000),d:fin?Math.round(d*1000):0,b:Math.round(b*1000),
                 r:el.playbackRate,w:(el.readyState<3&&!el.paused),e:el.ended,x:inAd,vw:el.videoWidth,vh:el.videoHeight}));}catch(x){}
