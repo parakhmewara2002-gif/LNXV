@@ -47,6 +47,11 @@ class YouTubeWebBridge {
     val qualities: StateFlow<Pair<List<String>, String>> = _qualities.asStateFlow()
 
     /** (channelId, channelName) read from the watch page itself (ytInitialPlayerResponse.videoDetails). */
+    private val _frame = MutableStateFlow<android.graphics.Bitmap?>(null)
+
+    /** A small recent picture of the video, shown under the loading cover while the page reloads or buffers. */
+    val frame: StateFlow<android.graphics.Bitmap?> = _frame.asStateFlow()
+
     private val _aspect = MutableStateFlow(16f / 9f)
 
     /** Width / height of the picture actually playing (vertical videos are < 1). */
@@ -103,6 +108,15 @@ class YouTubeWebBridge {
         _channel.value = null
         _storyboard.value = null
         _locked.value = null
+        _frame.value = null
+    }
+
+    /**
+     * A new document started loading (reload after an error, ad break swapping pages ...). Until the driver reports
+     * the video again the page is not "bridged", so the cover comes back instead of the raw YouTube page.
+     */
+    fun pageStarted() {
+        _active.value = false
     }
 
     /** Injects the reporting script; safe to call on every page load (the script guards itself). */
@@ -224,6 +238,14 @@ class YouTubeWebBridge {
         val vh = o.optDouble("vh", 0.0)
         if (vw > 0 && vh > 0) _aspect.value = (vw / vh).toFloat().coerceIn(0.3f, 3.5f)
         if (applied != _active.value) _active.value = applied
+    }
+
+    @JavascriptInterface
+    fun onFrame(dataUrl: String) {
+        runCatching {
+            val bytes = android.util.Base64.decode(dataUrl.substringAfter(','), android.util.Base64.DEFAULT)
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { _frame.value = it }
+        }
     }
 
     @JavascriptInterface
@@ -353,6 +375,13 @@ class YouTubeWebBridge {
                     if(pp2&&pp2.playVideo)pp2.playVideo();else el.play();}catch(x){}
                 }
               }else pausedSince=0;
+              // Every few seconds keep a tiny snapshot of the picture: it is shown under the spinner if the page reloads.
+              if(applied&&!inAd&&!el.paused&&el.readyState>=3&&n%16==0){
+                try{var vw0=el.videoWidth,vh0=el.videoHeight;
+                  if(vw0>0&&vh0>0){var cv=document.createElement('canvas');cv.width=320;cv.height=Math.round(320*vh0/vw0);
+                    cv.getContext('2d').drawImage(el,0,0,cv.width,cv.height);
+                    LNXVBridge.onFrame(cv.toDataURL('image/jpeg',0.6));}}catch(x){}
+              }
               var d=el.duration,fin=isFinite(d)&&d>0;
               if(!applied&&el.readyState>=1&&fin){applied=true;}
               // YouTube starts autoplay muted and keeps its own mute flag: clear both, for the first few seconds.

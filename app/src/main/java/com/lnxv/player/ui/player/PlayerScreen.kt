@@ -166,6 +166,8 @@ fun PlayerScreen(
     var showMultiScreen by remember { mutableStateOf(false) }
     // YouTube's web player is shown through a WebChromeClient fullscreen host (its own fullscreen API).
     var webFullscreenActive by remember { mutableStateOf(false) }
+    // True once the page has been "not ready" for 15 s: only then is the raw page / "Open in YouTube" offered.
+    var webCoverTimedOut by remember { mutableStateOf(false) }
     var webExitFullscreen by remember { mutableStateOf<(() -> Unit)?>(null) }
     var orientationMode by remember { mutableIntStateOf(0) }
     var videoRotation by remember { mutableIntStateOf(0) }
@@ -464,6 +466,7 @@ fun PlayerScreen(
 
                                 override fun onPageStarted(view: android.webkit.WebView, url: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(view, url, favicon)
+                                    viewModel.webBridge.pageStarted()
                                     // Older WebViews cannot inject before the page's scripts: best effort right at page start.
                                     if (!YouTubeAdBlock.documentStartSupported) view.evaluateJavascript(YouTubeAdBlock.SCRIPT, null)
                                 }
@@ -515,26 +518,52 @@ fun PlayerScreen(
                 )
                 // The page loads in the background; until its video is ready the user only sees a plain loading state.
                 // After 15 s the cover lifts so a consent / sign-in screen stays usable.
-                var coverTimedOut by remember(yId) { mutableStateOf(false) }
                 // The cover also comes back whenever the page drops out of "bridged" again (a reload, an ad break that
                 // swaps the player): the raw YouTube page is never shown in between. It lifts after 15 s of being stuck.
                 LaunchedEffect(yId, webBridgeActive) {
-                    if (webBridgeActive) {
-                        coverTimedOut = false
-                    } else {
+                    webCoverTimedOut = false
+                    if (!webBridgeActive) {
                         delay(15_000L)
-                        coverTimedOut = true
+                        webCoverTimedOut = true
                     }
                 }
-                if (!webBridgeActive && !coverTimedOut) {
+                val coverFrame by viewModel.webBridge.frame.collectAsState()
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !webBridgeActive && !webCoverTimedOut,
+                    enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(150)),
+                    exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(350))
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color.Black)
-                            .clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) {},
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                            ) {},
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
+                        // The last picture of the video, dimmed, so a reload looks like buffering instead of a black flash.
+                        coverFrame?.let { bmp ->
+                            androidx.compose.foundation.Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.5f }
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                color = com.lnxv.player.core.design.NeonCyan,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
                     }
                 }
                 AndroidView(
@@ -665,6 +694,7 @@ fun PlayerScreen(
                         modifier = Modifier.size(20.dp)
                     )
                 }
+                androidx.compose.animation.AnimatedVisibility(visible = webCoverTimedOut) {
                 androidx.compose.material3.TextButton(
                     onClick = {
                         val id = uiState.youtubeWebVideoId
@@ -683,6 +713,7 @@ fun PlayerScreen(
                     )
                 ) {
                     Text("Open in YouTube", color = Color.White, fontSize = 13.sp)
+                }
                 }
             }
         }
